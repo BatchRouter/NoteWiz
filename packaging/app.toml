@@ -12,3 +12,6 @@ categories = "Office;TextEditor;"
 
 [windows]
 id = "D1254AF8-47FA-4C8E-B35B-11BF8E932903"
+
+[install]
+website = true
