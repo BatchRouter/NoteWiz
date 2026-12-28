@@ -14,6 +14,12 @@ use zeroize::Zeroizing;
 
 pub use engine::original_for_conflict;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Setup {
+    Existing,
+    New,
+}
+
 enum Event {
     Status(String),
     Done(Result<(String, bool)>),
@@ -79,11 +85,11 @@ impl Sync {
         });
     }
 
-    pub fn unlock(&mut self, root: &Path, p: Provider, recovery_key: &str) {
+    pub fn unlock(&mut self, root: &Path, p: Provider, recovery_key: &str, setup: Setup) {
         let key = Zeroizing::new(recovery_key.trim().to_owned());
         let root = root.to_path_buf();
         self.run(p, move |tx| {
-            engine::synchronize(&root, p, &p, Some(&key), false, |s| {
+            engine::synchronize(&root, p, &p, Some((&key, setup)), false, |s| {
                 let _ = tx.send(Event::Status(s));
             })
         });
