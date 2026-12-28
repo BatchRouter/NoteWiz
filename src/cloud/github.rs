@@ -3,11 +3,89 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
 use reqwest::blocking::RequestBuilder;
 use serde_json::json;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://api.github.com";
 const REPO: &str = "notewiz-vault";
 const PATH: &str = "notes.json";
+const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct DeviceGrant {
+    client_id: String,
+    refresh_token: String,
+    expires_at: u64,
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn device_grant(reply: &Value, id: &str, issued_at: u64) -> Result<Option<DeviceGrant>> {
+    if reply["expires_in"].is_null() && reply["refresh_token"].is_null() {
+        return Ok(None); // GitHub Apps may opt out of token expiration.
+    }
+    let expires_in = reply["expires_in"]
+        .as_u64()
+        .filter(|ttl| *ttl > 0)
+        .context("Missing GitHub access token lifetime")?;
+    Ok(Some(DeviceGrant {
+        client_id: id.to_owned(),
+        refresh_token: string(reply, "refresh_token")?.to_owned(),
+        expires_at: issued_at.saturating_add(expires_in),
+    }))
+}
+
+pub(super) fn refresh_due(auth: &Session) -> Result<bool> {
+    let Some(grant) = &auth.device else {
+        return Ok(false);
+    };
+    Ok(grant.expires_at <= now()?.saturating_add(120))
+}
+
+fn renewed_session(auth: &Session, reply: &Value, issued_at: u64) -> Result<Session> {
+    let grant = auth
+        .device
+        .as_ref()
+        .context("Missing GitHub device login")?;
+    ensure!(
+        reply["error"].is_null(),
+        "GitHub could not renew your login. Sign in again."
+    );
+    Ok(Session {
+        account: auth.account.clone(),
+        token: string(reply, "access_token")?.to_owned(),
+        create_repo: false,
+        device: device_grant(reply, &grant.client_id, issued_at)?,
+    })
+}
+
+pub(super) fn refresh(client: &Client, auth: &Session) -> Result<Session> {
+    let grant = auth
+        .device
+        .as_ref()
+        .context("Missing GitHub device login")?;
+    let issued_at = now()?;
+    let reply: Value = checked(
+        client
+            .post(TOKEN_URL)
+            .header("Accept", "application/json")
+            .form(&[
+                ("client_id", grant.client_id.as_str()),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", grant.refresh_token.as_str()),
+            ])
+            .send()?,
+    )?
+    .json()?;
+    let renewed = renewed_session(auth, &reply, issued_at)?;
+    let (account, _) = retry(|| identity(client, &renewed.token))?;
+    ensure!(
+        account == auth.account,
+        "Wrong GitHub account. Sign in again."
+    );
+    Ok(renewed)
+}
 
 fn api(request: RequestBuilder, token: &str) -> RequestBuilder {
     request
@@ -57,7 +135,7 @@ pub(super) fn login(client: &Client, status: impl Fn(String)) -> Result<Session>
         }
         let reply: Value = checked(
             client
-                .post("https://github.com/login/oauth/access_token")
+                .post(TOKEN_URL)
                 .header("Accept", "application/json")
                 .form(&[
                     ("client_id", id.as_str()),
@@ -73,7 +151,10 @@ pub(super) fn login(client: &Client, status: impl Fn(String)) -> Result<Session>
             Some(_) => bail!("GitHub declined the login or the code expired."),
             None => {
                 let token = string(&reply, "access_token")?.to_owned();
-                return restricted_login(client, token);
+                let device = device_grant(&reply, &id, now()?)?;
+                let mut auth = restricted_login(client, token)?;
+                auth.device = device;
+                return Ok(auth);
             }
         }
     }
@@ -98,6 +179,7 @@ fn restricted_login(client: &Client, token: String) -> Result<Session> {
         account,
         token,
         create_repo: false,
+        device: None,
     };
     let response = api(
         client.get(format!("{API}/repos/{login}/{REPO}")),
@@ -138,6 +220,7 @@ pub(super) fn cli_login(client: &Client) -> Result<Session> {
         account,
         token,
         create_repo: true,
+        device: None,
     })
 }
 
@@ -270,8 +353,10 @@ pub(super) fn download(client: &Client, auth: &Session) -> Result<(Option<String
     let Some((url, repo_id)) = repo(client, auth, false)? else {
         return Ok((None, String::new()));
     };
+    let (_, branch): (u64, String) = serde_json::from_str(&repo_id)?;
     let response = client
         .get(format!("{url}/contents/{PATH}"))
+        .query(&[("ref", branch)])
         .bearer_auth(&auth.token)
         .header("Accept", "application/vnd.github.object+json")
         .send()?;
@@ -333,6 +418,41 @@ pub(super) fn upload(client: &Client, auth: &Session, json: &str, version: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_logins_and_nonexpiring_devices_do_not_refresh() {
+        let legacy: Session =
+            serde_json::from_value(json!({"account":"github-17","token":"old"})).unwrap();
+        assert!(!refresh_due(&legacy).unwrap());
+        assert!(
+            device_grant(&json!({"access_token":"forever"}), "app", 50)
+                .unwrap()
+                .is_none()
+        );
+        assert!(device_grant(&json!({"expires_in":28800}), "app", 50).is_err());
+    }
+
+    #[test]
+    fn device_refresh_rotates_both_tokens_and_keeps_account_binding() {
+        let auth: Session = serde_json::from_value(json!({
+            "account":"github-17", "token":"first",
+            "device":{"client_id":"app","refresh_token":"old","expires_at":1}
+        }))
+        .unwrap();
+        assert!(refresh_due(&auth).unwrap());
+        let reply = json!({"access_token":"second","refresh_token":"rotated","expires_in":28800});
+        let issued = now().unwrap();
+        let updated = renewed_session(&auth, &reply, issued).unwrap();
+        let saved: Session =
+            serde_json::from_slice(&serde_json::to_vec(&updated).unwrap()).unwrap();
+        assert_eq!(saved.account, auth.account);
+        assert_eq!(saved.token, "second");
+        assert!(!saved.create_repo && !refresh_due(&saved).unwrap());
+        let grant = saved.device.unwrap();
+        assert_eq!(grant.refresh_token, "rotated");
+        assert_eq!(grant.client_id, "app");
+        assert_eq!(grant.expires_at, issued + 28800);
+        assert!(renewed_session(&auth, &json!({"error":"bad_refresh_token"}), issued).is_err());
+    }
     #[test]
     fn token_login_refuses_classic_and_malformed_tokens_without_network() {
         let http = client().unwrap();

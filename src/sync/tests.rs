@@ -64,12 +64,102 @@ impl Remote for Memory {
     }
 }
 impl Memory {
+    fn create(&self, root: &Path, key: &str) -> Result<(String, bool)> {
+        synchronize(root, P, self, Some((key, Setup::New)), false, |_| {})
+    }
     fn link(&self, root: &Path, key: &str) -> Result<(String, bool)> {
-        synchronize(root, P, self, Some(key), false, |_| {})
+        synchronize(root, P, self, Some((key, Setup::Existing)), false, |_| {})
     }
     fn auto(&self, root: &Path) -> Result<(String, bool)> {
         synchronize(root, P, self, None, true, |_| {})
     }
+}
+
+#[test]
+fn restore_cannot_create_a_vault_and_creation_cannot_replace_one() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let remote = Memory::default();
+    let key = generate_key();
+    vault::save(root, "Personal", "private", None)?;
+    assert!(remote.link(root, &key).is_err());
+    assert_eq!(remote.puts.get(), 0);
+    assert!(remote.key.borrow().is_none());
+    assert!(remote.root.borrow().is_none());
+    remote.create(root, &key)?;
+    vault::save(root, "Personal", "edited", Some("private"))?;
+    assert!(remote.create(root, &key).is_err());
+    assert_eq!(remote.version.get(), 1);
+    assert_eq!(remote.puts.get(), 1);
+    Ok(())
+}
+
+#[test]
+fn empty_scan_requires_trash_evidence_before_automatic_deletion() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let remote = Memory::default();
+    let key = generate_key();
+    vault::save(root, "A", "first", None)?;
+    vault::save(root, "B", "second", None)?;
+    remote.create(root, &key)?;
+    vault::trash(root, "A", "first")?;
+    std::fs::remove_file(root.join("B.md"))?;
+    assert!(remote.auto(root).unwrap_err().to_string().contains("empty"));
+    assert_eq!(remote.version.get(), 1);
+    let restore = tempfile::tempdir()?;
+    remote.link(restore.path(), &key)?;
+    assert_eq!(vault::scan(restore.path())?.len(), 2);
+    vault::save(root, "B", "edited before deletion", None)?;
+    vault::trash(root, "B", "edited before deletion")?;
+    remote.auto(root)?;
+    remote.auto(restore.path())?;
+    assert!(vault::scan(restore.path())?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn interrupted_first_restore_stays_bound_and_retries_missing_files() -> Result<()> {
+    let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (a, b) = (a.path(), b.path());
+    let remote = Memory::default();
+    let key = generate_key();
+    vault::save(a, "A", "first", None)?;
+    vault::save(a, "B", "second", None)?;
+    vault::save(a, "C", "last", None)?;
+    remote.create(a, &key)?;
+    remote.edit_on_fetch.replace(Some(b.join("B.md")));
+    assert!(remote.link(b, &key).is_err());
+    assert_eq!(std::fs::read_to_string(b.join("A.md"))?, "first");
+    assert!(!b.join("C.md").exists());
+    remote.revoked.set(true);
+    assert!(remote.link(b, &key).is_err());
+    assert_eq!(remote.version.get(), 1);
+    remote.revoked.set(false);
+    remote.link(b, &key)?;
+    assert_eq!(std::fs::read_to_string(b.join("C.md"))?, "last");
+    assert_eq!(
+        std::fs::read_to_string(b.join("B.md"))?,
+        "edit while downloading"
+    );
+    assert!(vault::scan(b)?.iter().any(|n| n.body == "second"));
+    Ok(())
+}
+
+#[test]
+fn file_folder_collisions_are_rejected_before_publication() -> Result<()> {
+    let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let remote = Memory::default();
+    let key = generate_key();
+    vault::save(a.path(), "Plan", "first", None)?;
+    vault::save(b.path(), "plan.MD/Child", "second", None)?;
+    remote.create(a.path(), &key)?;
+    assert!(remote.link(b.path(), &key).is_err());
+    assert_eq!(remote.version.get(), 1);
+    assert_eq!(remote.puts.get(), 1);
+    assert_eq!(remote.gets.get(), 0);
+    assert_eq!(vault::scan(b.path())?.len(), 1);
+    Ok(())
 }
 
 #[test]
@@ -81,9 +171,9 @@ fn encrypted_two_device_merge_and_review() -> Result<()> {
     let id = "Folder/Private diary";
     vault::save(a, id, "private contents", None)?;
     assert!(remote.auto(a).is_err());
-    assert!(remote.link(a, "incomplete").is_err());
+    assert!(remote.create(a, "incomplete").is_err());
     assert_eq!(remote.puts.get(), 0);
-    assert!(!remote.link(a, &key)?.1);
+    assert!(!remote.create(a, &key)?.1);
     let root = remote.root.borrow().clone().unwrap();
     assert!(!root.contains(id) && !root.contains(&key) && !root.contains("private contents"));
     assert!(
@@ -136,7 +226,7 @@ fn only_changed_files_move_including_images_and_large_notes() -> Result<()> {
     let mut image = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(2, 2).write_to(&mut image, image::ImageFormat::Png)?;
     let id = vault::import_image_bytes(a, image.get_ref())?;
-    remote.link(a, &key)?;
+    remote.create(a, &key)?;
     assert_eq!(remote.puts.get(), 11);
     remote.link(b, &key)?;
     assert_eq!(remote.gets.get(), 11);
@@ -161,11 +251,11 @@ fn stale_manifest_and_corrupt_blocks_leave_local_notes_untouched() -> Result<()>
     let key = generate_key();
     vault::save(a, "Home", "hello", None)?;
     remote.stale.set(true);
-    assert!(remote.link(a, &key).is_err());
+    assert!(remote.create(a, &key).is_err());
     assert!(!a.join(".notewiz/Google.json").exists());
     assert!(remote.root.borrow().is_none());
     remote.stale.set(false);
-    remote.link(a, &key)?;
+    remote.create(a, &key)?;
     let root = remote.root.borrow().clone().unwrap();
     let mut json: serde_json::Value = serde_json::from_str(&root)?;
     json["sealed"] =
@@ -196,7 +286,9 @@ fn plaintext_migration_is_explicit_and_never_downgrades() -> Result<()> {
     assert!(synchronize(root, P, &remote, None, false, |_| {}).is_err());
     assert!(vault::scan(root)?.is_empty());
     let key = generate_key();
-    remote.link(root, &key)?;
+    assert!(remote.link(root, &key).is_err());
+    assert_eq!(remote.root.borrow().as_deref(), Some(payload));
+    remote.create(root, &key)?;
     assert_eq!(
         std::fs::read_to_string(root.join("Existing.md"))?,
         "legacy secret"
@@ -210,7 +302,7 @@ fn plaintext_migration_is_explicit_and_never_downgrades() -> Result<()> {
             .contains("legacy secret")
     );
     remote.root.replace(Some(payload.into()));
-    assert!(remote.link(root, &key).is_err());
+    assert!(remote.create(root, &key).is_err());
     Ok(())
 }
 
@@ -229,13 +321,13 @@ fn edit_beats_concurrent_delete_and_unsafe_legacy_names_are_rejected() -> Result
         remote.root.replace(Some(
             serde_json::json!({"version":1,"vault":"v","notes":{name:"data"}}).to_string(),
         ));
-        assert!(remote.link(root, &key).is_err());
+        assert!(remote.create(root, &key).is_err());
     }
     assert!(vault::scan(root)?.is_empty());
     remote.root.replace(None);
     let second = tempfile::tempdir()?;
     vault::save(root, "A", "old", None)?;
-    remote.link(root, &key)?;
+    remote.create(root, &key)?;
     remote.link(second.path(), &key)?;
     vault::trash(root, "A", "old")?;
     vault::save(second.path(), "A", "edited", Some("old"))?;
@@ -253,7 +345,7 @@ fn edits_during_download_and_rolled_back_snapshots_cannot_replace_newer_notes() 
     let remote = Memory::default();
     let key = generate_key();
     vault::save(a, "Home", "before", None)?;
-    remote.link(a, &key)?;
+    remote.create(a, &key)?;
     remote.link(b, &key)?;
     let older = remote.root.borrow().clone();
     vault::save(a, "Home", "new cloud edit", Some("before"))?;

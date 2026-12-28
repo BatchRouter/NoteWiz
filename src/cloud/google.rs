@@ -141,6 +141,7 @@ pub(super) fn login(client: &Client, status: impl Fn(String)) -> Result<Session>
         account,
         token: string(&data, "refresh_token")?.to_owned(),
         create_repo: false,
+        device: None,
     })
 }
 
@@ -226,34 +227,68 @@ fn block_name(id: &str) -> String {
     format!("notewiz-block-{id}")
 }
 
+// Drive may return fewer files than requested alongside a continuation token.
+// Never treat an incomplete search as permission to create a new manifest.
+fn collect_files(
+    mut page: impl FnMut(Option<&str>) -> Result<Value>,
+    limit: usize,
+) -> Result<Vec<Value>> {
+    let mut files = Vec::new();
+    let mut next = None;
+    for _ in 0..32 {
+        let mut list = page(next.as_deref())?;
+        ensure!(
+            list["incompleteSearch"] != true,
+            "Incomplete Google Drive search. Retry sync."
+        );
+        let items = list["files"]
+            .as_array_mut()
+            .context("Incomplete Google Drive listing")?;
+        files.append(items);
+        if files.len() >= limit || list["nextPageToken"].is_null() {
+            return Ok(files);
+        }
+        let token = string(&list, "nextPageToken")?;
+        ensure!(
+            next.as_deref() != Some(token),
+            "Repeated Drive page. Retry sync."
+        );
+        next = Some(token.to_owned());
+    }
+    bail!("Incomplete Google Drive listing. Retry sync.")
+}
+
+fn files_named(client: &Client, token: &str, name: &str, limit: usize) -> Result<Vec<Value>> {
+    let query = format!("name = '{name}' and trashed = false");
+    let size = limit.to_string();
+    collect_files(
+        |page| {
+            let mut request = client
+                .get(format!("{API}/files"))
+                .bearer_auth(token)
+                .query(&[
+                    ("spaces", "appDataFolder"),
+                    ("q", query.as_str()),
+                    ("fields", "nextPageToken,incompleteSearch,files(id)"),
+                    ("pageSize", size.as_str()),
+                ]);
+            if let Some(page) = page {
+                request = request.query(&[("pageToken", page)]);
+            }
+            Ok(checked(request.send()?)?.json()?)
+        },
+        limit,
+    )
+}
+
 // Unlike the mutable manifest, simultaneous creates with the same digest
 // may have two file IDs. Only the exact bytes matching the digest are accepted.
 fn block(client: &Client, token: &str, id: &str) -> Result<Option<String>> {
-    let query = format!("name = '{}' and trashed = false", block_name(id));
-    let list: Value = checked(
-        client
-            .get(format!("{API}/files"))
-            .bearer_auth(token)
-            .query(&[
-                ("spaces", "appDataFolder"),
-                ("q", query.as_str()),
-                ("fields", "nextPageToken,files(id)"),
-                ("pageSize", "10"),
-            ])
-            .send()?,
-    )?
-    .json()?;
-    let items = list["files"]
-        .as_array()
-        .context("Incomplete Google Drive listing")?;
+    let items = files_named(client, token, &block_name(id), 10)?;
     if items.is_empty() {
-        ensure!(
-            list["nextPageToken"].is_null(),
-            "Incomplete Drive block listing. Retry sync."
-        );
         return Ok(None);
     }
-    matching_copy(items, id, |file_id| {
+    matching_copy(&items, id, |file_id| {
         let response = client
             .get(format!("{API}/files/{file_id}"))
             .query(&[("alt", "media")])
@@ -314,24 +349,9 @@ pub(super) fn put_object(client: &Client, auth: &Session, id: &str, text: &str) 
 
 // Drive allows duplicate filenames. Refuse an ambiguous vault rather than picking a winner.
 fn file(client: &Client, token: &str) -> Result<Option<(String, String)>> {
-    let list: Value = checked(
-        client
-            .get(format!("{API}/files"))
-            .bearer_auth(token)
-            .query(&[
-                ("spaces", "appDataFolder"),
-                ("q", "name = 'notewiz-v1.json' and trashed = false"),
-                ("fields", "nextPageToken,files(id)"),
-                ("pageSize", "2"),
-            ])
-            .send()?,
-    )?
-    .json()?;
-    let files = list["files"]
-        .as_array()
-        .context("Incomplete Google Drive listing")?;
+    let files = files_named(client, token, "notewiz-v1.json", 2)?;
     ensure!(
-        files.len() <= 1 && list["nextPageToken"].is_null(),
+        files.len() <= 1,
         "Multiple Google snapshots found. Sync stopped to protect both copies."
     );
     let Some(item) = files.first() else {
@@ -411,6 +431,25 @@ pub(super) fn upload(client: &Client, auth: &Session, text: &str, version: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drive_search_follows_empty_pages_and_detects_duplicates() {
+        let files = collect_files(
+            |token| {
+                Ok(match token {
+                    None => json!({"files":[],"nextPageToken":"a"}),
+                    Some("a") => json!({"files":[{"id":"one"}],"nextPageToken":"b"}),
+                    Some("b") => json!({"files":[{"id":"two"}]}),
+                    _ => panic!("unexpected page"),
+                })
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(files, [json!({"id":"one"}), json!({"id":"two"})]);
+        assert!(collect_files(|_| Ok(json!({"files":[],"incompleteSearch":true})), 2).is_err());
+        assert!(collect_files(|_| Ok(json!({"files":[],"nextPageToken":"a"})), 2).is_err());
+    }
+
     #[test]
     fn caches_access_only_for_current_session_until_expiry() {
         ACCESS.set(Some(Access {
