@@ -1,0 +1,5 @@
+NoteWiz
+Copyright 2026 BatchRouter
+
+Uses wiz-base from BatchRouter CoreWiz, wiz-ui and the patched winit from BatchRouter DesignWiz.
+See THIRD-PARTY-NOTICES.txt distributed with the Windows application.
