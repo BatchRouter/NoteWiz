@@ -1,48 +1,33 @@
-# NoteWiz
+<p align="center"><img src=".github/wiz-mark.svg" width="96" height="96" alt=""></p>
+<h1 align="center">NoteWiz</h1>
+<p align="center">Write Markdown notes offline and follow the links between them.</p>
 
-A free, offline Markdown notebook built in Rust with DesignWiz. Run notewiz.exe on Windows. The first launch creates a Welcome note and a linked example in the NoteWiz folder under your home directory. To work with an existing folder, click the folder icon above search or pass its path as the first argument. The folder picker remembers your choice. A command-line path is temporary.
+## Install
 
-Open Settings to follow the ShellWiz theme instead of NoteWiz purple. This switch applies only to NoteWiz.
+**Windows x64 or ARM64 · PowerShell**
 
-## Write and explore
+```powershell
+irm https://github.com/BatchRouter/NoteWiz/releases/latest/download/install.ps1 | iex
+```
 
-| Shortcut | Action |
-| --- | --- |
-| Ctrl+N | Create a note. Use a title like Projects/Garden to make folders. |
-| Ctrl+O | Search titles, text and #tags |
-| Ctrl+E | Switch between Markdown editing and reading |
-| Ctrl+G | Explore links in the graph |
-| Ctrl+D | Open today's note |
-| Ctrl+P | Search commands |
-| Ctrl+S | Save immediately |
-| Ctrl+R | Reload from disk |
-| Ctrl+W | Close a tab |
+Open **NoteWiz** from the Start menu and check that the Welcome note opens. The installer puts `notewiz.exe` in `%LOCALAPPDATA%\Programs\NoteWiz` for your account.
 
-Type [[Garden]] or [[Projects/Garden|my garden]] to connect notes. Follow the link in reading view. Use the right sidebar to find notes that link back to this one, jump to headings or filter by tag. Use the three dots above the editor to rename, move or trash a note. Review the affected links before renaming. NoteWiz updates links that point to the moved note. Use Ctrl+P to attach or paste an image. Managed PNG, JPEG, GIF and WebP files live in Attachments. Each can be up to 3 MiB, with up to 20 MiB in total.
+**macOS 11 or later · Apple silicon or Intel, and Linux x64 or ARM64 · Terminal**
 
-## Recovery
+```sh
+curl -fsSL https://github.com/BatchRouter/NoteWiz/releases/latest/download/install.sh | sh
+```
 
-Changes save after a short pause. NoteWiz checks the saved text before overwriting. If another program changed it, save a copy or reload. Avoid editing the same file at the same time in multiple programs.
+On macOS, open `~/Applications/NoteWiz.app`. On Linux, run `~/.local/bin/notewiz` in a graphical session. On first launch, check that you can open the Welcome note.
 
-Press Ctrl+P and choose **Recover notes & history**. Preview a revision or a trashed note and restore it with a new name. The files are also available in the hidden .notewiz folder. History keeps the last 30 revisions per note in history, and trash holds removed files. To recover one, copy its Markdown file into the vault under a fresh name and press Ctrl+R. History and trash stay local. Keep a separate backup.
+Both scripts check the download against the release’s [SHA256SUMS](https://github.com/BatchRouter/NoteWiz/releases/latest/download/SHA256SUMS). Use the links below to read the scripts before running them.
 
-## Optional sync
+**[Download the universal NoteWiz installer (.ewz)](https://github.com/BatchRouter/NoteWiz/releases/latest/download/NoteWiz-Setup.ewz)** to install without a terminal. Open it with [ExeWiz](https://batchrouter.github.io/ExeWiz/) and choose **Install**.
 
-Open the cloud icon. Read [CLOUD.md](CLOUD.md) before connecting. UTF-8 Markdown files and managed images sync. Hidden folders, history and trash stay on the device. Use a dedicated local folder. Linked directories and cloud placeholders can prevent sync. Avoid running multiple sync programs on the same vault.
+<a id="downloads"></a>
 
-Pick one provider for the vault. Sign in, choose **Sync now**, and generate a recovery key on the first device. Store the key outside the vault before continuing. On a second device start with an empty folder and enter that same key. Keep a separate backup. The cloud copy is encrypted and local Markdown files remain readable. Upgrading cannot remove unencrypted copies previously retained by your provider.
-
-You can sync manually or enable automatic sync after the first successful transfer. Automatic sync runs while the vault is open and retries failures. Use Ctrl+P and **Review sync conflicts** to compare versions and edit a merge. Concurrent edits preserve the local version at the original path and add a cloud copy under Conflicts. An edit wins over a simultaneous deletion. Changes propagate on each device's next sync. Losing the local .notewiz metadata resets merge history.
-
-## Build
-
-Use a recent stable Rust toolchain and the native build tools for your platform. Run `cargo test --locked` and `cargo build --release --locked`. The application is licensed under Apache-2.0.
-
-NoteWiz uses [DesignWiz](https://github.com/BatchRouter/DesignWiz) for the product mark, window, controls and palette. [CoreWiz](https://github.com/BatchRouter/CoreWiz) locates configuration and replaces settings and sync history atomically. [BuildWiz](https://github.com/BatchRouter/BuildWiz) handles packaging for six targets. See the [build and test guide](docs/REVIEW.md).
-
-## Downloads
-
-[Try the browser demo](https://batchrouter.github.io/NoteWiz/) or choose a [release](https://github.com/BatchRouter/NoteWiz/releases/latest).
+<details>
+<summary>All platform downloads and installer options</summary>
 
 | System | Installer | Without installing |
 | --- | --- | --- |
@@ -54,3 +39,70 @@ NoteWiz uses [DesignWiz](https://github.com/BatchRouter/DesignWiz) for the produ
 | Linux ARM64 | [DEB](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-arm64.deb), [RPM](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-arm64.rpm) | [AppImage](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-arm64.AppImage), [tar.gz](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-arm64.tar.gz) |
 
 Also in the release: [install.sh](https://github.com/BatchRouter/NoteWiz/releases/latest/download/install.sh), [install.ps1](https://github.com/BatchRouter/NoteWiz/releases/latest/download/install.ps1), [SHA256SUMS](https://github.com/BatchRouter/NoteWiz/releases/latest/download/SHA256SUMS).
+
+For a portable copy, extract the archive and run `notewiz.exe` on Windows or `./notewiz` on Linux. For AppImage updates, use the [x64](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-x64.AppImage.zsync) or [ARM64](https://github.com/BatchRouter/NoteWiz/releases/latest/download/notewiz-linux-arm64.AppImage.zsync) update metadata.
+
+</details>
+
+[Website and demo](https://batchrouter.github.io/NoteWiz/) · [Latest release](https://github.com/BatchRouter/NoteWiz/releases/latest) · [Feature guide](docs/features.md) · [Sync setup](CLOUD.md) · [Report an issue](https://github.com/BatchRouter/NoteWiz/issues)
+
+[![Build and release](https://github.com/BatchRouter/NoteWiz/actions/workflows/build.yml/badge.svg)](https://github.com/BatchRouter/NoteWiz/actions/workflows/build.yml) [![Website](https://github.com/BatchRouter/NoteWiz/actions/workflows/pages.yml/badge.svg)](https://github.com/BatchRouter/NoteWiz/actions/workflows/pages.yml)
+
+![NoteWiz showing a Markdown note, folders, an outline and backlinks](site/assets/workspace.png)
+
+## Quick start
+
+1. Open NoteWiz. On first use it creates `NoteWiz` under your home folder. To use your own files, choose **Open another folder**. NoteWiz calls the folder a *vault*.
+2. Press **Ctrl+N**, enter `Projects/Garden` and write a few lines about your garden. NoteWiz saves them in `Projects/Garden.md`.
+3. Press **Ctrl+D** for today’s note. Type `Water the [[Projects/Garden]] seedlings. #garden`.
+4. Press **Ctrl+E** for reading view and follow the link. Open **Note details** and look under **Backlinks** to find today’s note again.
+
+On macOS, use **Command** in place of **Ctrl**. Press **Ctrl+P** to find a command or **Ctrl+,** to open Settings.
+
+## Features
+
+- **Write and read.** Work in tabs, attach an image or paste one from the clipboard. Switch between Markdown source and a formatted page.
+- **Find connections.** Search the text of every note, filter by tag, follow backlinks or open the graph with **Ctrl+G**.
+- **Recover a note.** Open **Settings → Vault → History & trash** to inspect an earlier version or recover a deleted note as a new file.
+- **Sync by choice.** Use your own Google Drive or a private GitHub repository. The app encrypts notes and managed images before upload. Local files stay readable on disk.
+
+Open **Settings → Editor** to change the text size, switch to a monospace font or adjust the autosave delay. The [feature guide](docs/features.md) covers the six settings pages and keyboard shortcuts.
+
+![NoteWiz desktop settings with the workspace and reference pages in the sidebar](docs/screenshots/settings.png)
+
+### Connect a second computer
+
+Local writing is free and works without an account. For sync, follow the [account and recovery guide](CLOUD.md). Browser sign-in needs a registered client. GitHub also supports a fine-grained token for one private repository.
+
+On the first computer, choose **Settings → Accounts & sync**. Save your recovery key outside the vault before uploading. On the second computer, use an empty folder, the same provider account and the original key. **Keep a separate backup.** Deletions sync both ways, and signing in cannot recover a lost key.
+
+![NoteWiz Accounts & sync page with Google Drive and GitHub options](docs/screenshots/sync.png)
+
+## Research and benchmarks
+
+How long does the index take to update after one edit in a vault of 10,000 notes? The [index benchmark](src/vault/links.rs) times parsing, indexing, resolving links, searching by tag and updating one note in memory. To run it on your own machine, use the [benchmark instructions](docs/features.md#measure-a-large-vault). See the [build and test guide](docs/REVIEW.md) for other checks and the limits of provider testing.
+
+<a id="build"></a>
+
+## Build from source
+
+Use stable Rust with Cargo and Git. BuildWiz pins Rust 1.101.0 for the release builds. On Windows, use Visual Studio C++ Build Tools and the Windows SDK. On macOS, install the Xcode Command Line Tools. On Ubuntu, install the [Linux build dependencies](docs/features.md#linux-build-dependencies).
+
+```sh
+git clone https://github.com/BatchRouter/NoteWiz.git
+cd NoteWiz
+cargo build --release --locked
+cargo test --locked
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+Run `target/release/notewiz.exe` on Windows or `./target/release/notewiz` on Linux and macOS. Pass an existing folder path as the first argument to open it for this session.
+
+## The Wiz family
+
+[BatchRouter](https://batchrouter.com) makes NoteWiz and the other [Wiz tools](https://batchrouter.github.io/StartWiz/). [DesignWiz](https://github.com/BatchRouter/DesignWiz) supplies the app mark, controls and themes. [CoreWiz](https://github.com/BatchRouter/CoreWiz) locates settings and writes configuration files. [BuildWiz](https://github.com/BatchRouter/BuildWiz) builds the desktop packages for all six targets.
+
+## License
+
+[Apache License 2.0](LICENSE) · [Copyright and attribution](NOTICE). Release packages include third-party license notices.

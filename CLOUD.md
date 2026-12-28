@@ -2,14 +2,25 @@
 
 Your Markdown files live in a local folder. Optional sync connects directly to Google Drive or GitHub. NoteWiz charges no fee and runs no note server. Your account's storage, traffic limits and permissions apply.
 
-## Connect your devices
+## Start in Accounts & sync
 
-1. Choose one personal account for this vault. Each provider account has one cloud vault. On Google Drive, use the same OAuth project on every device. Connect the first device using one of the methods below.
-2. Select **Sync now** and confirm the local folder. For a new vault, generate a recovery key and save it in a password manager or another secure location outside the vault. Choose **Unlock and sync** and wait for success before connecting another device.
-3. On a second device, open an empty local folder and sign in to the same account. Enter the original recovery key and choose **Unlock and sync**. Generating a new key cannot unlock an existing vault.
-4. For later transfers, choose **Sync using saved key**. You can enable automatic sync after the first successful transfer. A running app checks for changes while the folder is open. Note edits and deletions can propagate both ways. Keep a separate backup.
+Open **Settings → Accounts & sync**. Choose **Google Drive** or **GitHub**. You can connect an account before uploading anything. Choose the same account and provider on every device. Each account has one cloud vault per provider. Google Drive also uses the same Google Cloud project on every device.
 
-**Losing the recovery key can permanently prevent access to the encrypted copy.** Signing into the provider alone cannot recover it. The system credential store protects the local login and key. On Linux, unlock a running Secret Service provider.
+- **Google Drive** stores your encrypted notes in a hidden application folder. A Google desktop client enables browser sign-in. [Connect Google Drive](#google-drive-browser-sign-in)
+- **GitHub** stores them in a dedicated private repository. A fine-grained token works without registering an application. You can also use a GitHub App or the active GitHub CLI account. [Connect GitHub](#github-with-a-fine-grained-token)
+
+## Set up the first device
+
+1. After connecting the account, choose **Set up sync**. Check **This folder** before proceeding. The first transfer merges your local notes and managed images with the account's cloud vault.
+2. For a new vault, select **New vault → Generate recovery key**. Use **Copy key** to save it in a password manager or another secure place outside the vault. Tick **I saved this key outside the vault.** If the account already holds an encrypted vault, select **Use existing key** and paste the original recovery key instead.
+3. Choose **Unlock and sync**. Wait for a successful transfer before connecting another device. **Continue writing** closes settings while the transfer runs.
+4. After the first successful transfer, use **Sync now → Sync with saved key**. Turn on **Automatic sync** to check for changes while the vault is open. Edits and deletions can propagate both ways. Keep a separate backup.
+
+**Save the recovery key before leaving setup.** A lost key can permanently prevent access to the encrypted copy. Signing in to the provider alone cannot recover it. The system credential store protects the local login and key. On Linux, unlock a running Secret Service provider.
+
+## Open the vault on another device
+
+Open an empty local folder and connect the same provider account using the instructions below. Choose **Set up sync → Use existing key**. Paste all 44 characters of the original key, including the final `=`, then choose **Unlock and sync**. Each connected folder tracks its own sync history. Use a separate local folder when changing accounts.
 
 ## GitHub with a fine-grained token
 
@@ -17,29 +28,30 @@ This option works without registering an application. It needs one dedicated rep
 
 1. [Create a repository](https://github.com/new) named `notewiz-vault`. Set visibility to **Private** and initialize it with a README. Keep it private and avoid collaborators.
 2. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) for your personal account. Under **Only select repositories**, select only `notewiz-vault`. Set **Contents** to **Read and write**. GitHub includes read access to metadata. Choose an expiration date.
-3. In NoteWiz select **GitHub → Connect with a restricted token**, paste the token and click **Connect token**. When it expires, create a replacement and reconnect.
+3. Under **Accounts & sync → GitHub → Token**, paste the value beginning with `github_pat_` into **Fine-grained token**. Click **Connect GitHub**. When the token expires, create a replacement and reconnect.
 
 NoteWiz checks repository ownership, visibility and fork status before sync. The token field accepts fine-grained tokens. GitHub controls which additional repositories and permissions the owner grants. Review your selection when issuing the token. [GitHub token permissions](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents)
 
 ## Google Drive browser sign-in
 
-If your build already includes a desktop client, choose **Sign in with Google Drive**. Otherwise register a client once and use its details on each device.
+If you see **Sign in with browser**, select it and authorize NoteWiz. Otherwise, follow these steps to register a desktop client.
 
-1. Create a [Google Cloud project](https://console.cloud.google.com/), enable Google Drive API and configure the OAuth consent screen. Add the scope `https://www.googleapis.com/auth/drive.appdata`. In Testing mode add each test account to the project's audience. Testing refresh tokens can expire after seven days.
-2. Create a **Desktop app** client in [Google Auth Platform](https://console.cloud.google.com/auth/clients). In NoteWiz open **Google Drive → Browser sign-in setup**, import the downloaded desktop client JSON or paste the client ID and desktop client secret, and choose **Save on this device**.
-3. Choose **Sign in with Google Drive** and authorize the app in your browser. NoteWiz uses a temporary loopback port and PKCE. The hidden app data folder is tied to this account and OAuth project. Changing projects can make the original cloud vault inaccessible.
+1. In **Accounts & sync → Google Drive**, select **Enable Drive API**. Create or select your Google Cloud project and enable the Drive API. Configure the OAuth consent screen for `https://www.googleapis.com/auth/drive.appdata`. In Testing mode add your Google account to the project's test users. Testing refresh tokens can expire after seven days.
+2. Select **Create desktop client**. Choose **Desktop app** and download the client JSON. Use the same project on each device. [Google Auth Platform](https://console.cloud.google.com/auth/clients)
+3. Choose **Import client JSON…** in NoteWiz and select the downloaded file. Alternatively, choose **Enter manually** and fill in **Client ID** and **Desktop client secret**. Review the details and choose **Save on this device**.
+4. Choose **Sign in with browser** and authorize the app. **Edit setup** lets you change the desktop registration. NoteWiz uses a temporary loopback port and PKCE. The hidden app data folder is tied to your Google account and OAuth project. Changing projects can make the original cloud vault inaccessible.
 
 [Google desktop authorization](https://developers.google.com/identity/protocols/oauth2/native-app) · [Drive application data](https://developers.google.com/workspace/drive/api/guides/appdata)
 
 ## GitHub browser sign-in
 
-Create the same dedicated private repository described above. Install the distributor's GitHub App on **only** `notewiz-vault`. For a personal registration, [create a GitHub App](https://github.com/settings/apps/new), enable device flow and grant repository **Contents** read and write. Disable webhooks when no webhook receiver is used. Install it on just the vault repository. Use its client ID under **GitHub → Browser sign-in setup → Save on this device**.
-
-Select **Sign in with GitHub** and enter the displayed code at [GitHub's device page](https://github.com/login/device). NoteWiz sends the client ID without requesting the classic `repo` scope. The installation limits the repositories that the app can access. When the user token expires, sign in again. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+1. Create a dedicated private `notewiz-vault` repository with a README in your personal account. Install the distributor's GitHub App only on this repository. For a personal registration, [create a GitHub App](https://github.com/settings/apps/new), enable device flow and grant repository **Contents** read and write. Disable webhooks when no webhook receiver is used. Install it only on the vault repository.
+2. Select **Accounts & sync → GitHub → Browser**. If prompted to set up a GitHub App, use **Open GitHub App settings** to find the client ID. Paste the client ID and click **Save on this device**.
+3. Choose **Sign in with browser**. Enter the displayed code at [GitHub's device page](https://github.com/login/device). NoteWiz sends the client ID without requesting the classic `repo` scope. The installation limits the repositories that the app can access. When the user token expires, sign in again. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
 
 ### Existing GitHub CLI users
 
-The advanced **GitHub CLI** option explicitly imports a copy of the active CLI token into the system credential store. Its permissions may cover additional repositories. Check the intended account with `gh auth status --hostname github.com`. This option can create a private `notewiz-vault` repository on first upload when permissions allow. The restricted token and browser options require the repository to exist first.
+Open **Accounts & sync → GitHub → CLI** and choose **Connect GitHub CLI** to import a copy of the active CLI token into the system credential store. Its permissions may cover additional repositories. Check the intended account with `gh auth status --hostname github.com`. This option can create a private `notewiz-vault` repository on first upload when permissions allow. The restricted token and browser options require the repository to exist first.
 
 ## Storage, privacy and recovery
 
@@ -49,7 +61,7 @@ Only files that changed need new uploads. Changing one note transfers that note 
 
 Google Drive stores the manifest in `notewiz-v1.json` in the hidden application data folder. Conditional writes check the Drive file ID and entity tag. If two devices simultaneously create the first manifest, Drive can store duplicate filenames. NoteWiz stops when multiple matching manifests appear. GitHub stores `notes.json` and encrypted files under `blocks/` on the default branch. Each new block adds a commit. Updates check the repository ID, branch and prior file SHA. If sync reports a conflict, retry once both devices have finished writing.
 
-Signing out deletes the local provider login. Your provider registration, saved recovery key, local files and cloud vault remain. Revoke provider access through [Google connections](https://myaccount.google.com/connections), [GitHub applications](https://github.com/settings/applications) or [GitHub tokens](https://github.com/settings/personal-access-tokens). Revoking an imported GitHub CLI credential can affect other tools using that token.
+**Sign out** removes the local provider login. Your provider registration, saved recovery key, local files and cloud vault remain. Revoke provider access through [Google connections](https://myaccount.google.com/connections), [GitHub applications](https://github.com/settings/applications) or [GitHub tokens](https://github.com/settings/personal-access-tokens). Revoking an imported GitHub CLI credential can affect other tools using that token.
 
 ## Distribution and managed configuration
 

@@ -18,5 +18,5 @@ Use a slash in a new title to create a folder, like Books/Reading list.
 
 ## Keep a copy
 
-Open the sync panel to connect your own account. Until you choose Sync,
-NoteWiz keeps everything in this folder.
+Open Settings → Accounts & sync to connect Google Drive or GitHub.
+Your notes stay local until you start a sync. Save your recovery key separately.

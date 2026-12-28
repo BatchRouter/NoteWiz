@@ -2,6 +2,20 @@
 
 Run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` from the repository root. Tests use disposable vaults and simulated cloud storage.
 
+## Desktop screenshots and interaction checks
+
+Run the following commands in a graphical desktop session. The screenshot script needs Python 3 and a debug build.
+
+```sh
+cargo test --locked ui::
+cargo build --locked
+python scripts/screenshots.py dist/screenshots
+```
+
+The script opens the native app with a temporary Markdown vault and a signed-out preview. It captures the workspace, all six settings pages, both cloud providers, command palette, new note dialog, graph and reading view. Compare the **Desktop** (1280 × 820) and **Compact** (760 × 500) folders. Check the breadcrumb alignment, tab overflow, setup steps and scrolling. Keep real notes, local paths and sign-in details out of shared captures.
+
+The UI tests send key and pointer events and check the resulting state. They use local fixtures and leave real cloud connections untouched. Screenshots require a manual visual review.
+
 ## Local Windows packaging
 
 Use sibling checkouts of DesignWiz and BuildWiz at the revisions specified in Cargo.toml and the build workflow. Install Rust, Git, PowerShell 7, Python 3.11+ and ExeWiz. Run from NoteWiz.
