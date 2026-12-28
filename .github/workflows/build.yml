@@ -1,0 +1,15 @@
+name: Build and release
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  app:
+    uses: BatchRouter/BuildWiz/.github/workflows/app.yml@f6e109d73a501753570e944196ea7d7202eea833 # v1.8.1
+    permissions:
+      actions: read
+      contents: write

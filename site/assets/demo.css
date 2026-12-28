@@ -1,0 +1,131 @@
+.demo {
+  height: 27rem;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  background: var(--bg);
+  color: var(--text);
+  font-size: .82rem;
+  line-height: 1.5;
+}
+.demo [hidden], .demo[hidden] { display: none; }
+.demo :is(input, button, textarea) {
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.demo :is(button, input, textarea, #reading):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.demo :is(.tools, .tools strong, .notebar, #tabs, .status, button) {
+  display: flex;
+  align-items: center;
+  gap: .32rem;
+}
+.demo .tools, .demo .notebar {
+  border-bottom: 1px solid var(--line);
+  padding: .45rem .55rem;
+  color: var(--muted);
+}
+.demo .tools strong {
+  margin-right: .25rem;
+  padding-right: .7rem;
+  border-right: 1px solid var(--line);
+  color: var(--text);
+  font-size: .96rem;
+}
+.demo .tools #reset { margin-left: auto; }
+.demo button {
+  cursor: pointer;
+  min-height: 2rem;
+  border-radius: .4rem;
+  padding: .3rem .46rem;
+  white-space: nowrap;
+  font-weight: 580;
+}
+.demo svg {
+  flex: none;
+  width: 1.12rem;
+  height: 1.12rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+.demo button:hover { color: var(--text); background: color-mix(in srgb, var(--panel), var(--accent) 12%); }
+.demo [aria-pressed="true"] { background: #37334b; color: var(--accent); }
+.demo :is(#new-note, [value="reset"]) { background: var(--accent); color: var(--ink); font-weight: 730; }
+.demo :is(#new-note, [value="reset"]):hover { background: #d3c7ff; }
+.demo .workbench { display: grid; grid-template-columns: 24% minmax(0, 1fr); min-height: 0; }
+.demo .explorer { background: var(--panel); padding: .85rem .55rem; border-right: 1px solid var(--line); overflow: auto; }
+.demo .explorer input { display: block; width: 100%; padding: .44rem; border: 1px solid var(--line); border-radius: .38rem; background: var(--bg); }
+.demo .explorer input::placeholder, .demo textarea::placeholder { color: var(--muted); }
+.demo .explorer > span { display: block; margin: 1.1rem 0 .45rem; color: var(--muted); text-transform: uppercase; font-size: .72rem; }
+.demo .explorer button { width: 100%; }
+.demo .explorer button[aria-pressed="true"] { background: #4b4567; }
+.demo button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.demo .desk { min-height: 0; min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.demo .notebar { padding-block: .34rem; }
+.demo #tabs { position: relative; overflow-x: auto; flex: 1; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.demo #tabs button { flex: none; max-width: 9rem; }
+.demo #tabs [aria-pressed="true"] { color: var(--text); background: #2a293c; box-shadow: inset 0 0 0 1px var(--line); }
+.demo textarea, .demo #reading {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  padding: 1rem 1.15rem;
+  font: 1rem/1.53 var(--font);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
+}
+.demo textarea { caret-color: var(--accent); }
+.demo #reading :is(h1,h2,h3,h4,h5,h6) { margin: .8rem 0 .45rem; font-size: 1.17rem; letter-spacing: -.025em; }
+.demo #reading h1 { font-size: 1.55rem; max-width: none; }
+.demo #reading :first-child { margin-top: 0; }
+.demo #reading :is(p,ul,blockquote) { margin: .55rem 0; }
+.demo #reading ul { padding-left: 1.35rem; }
+.demo #reading blockquote { border-left: 2px solid var(--accent); padding-inline: .8rem; color: var(--muted); }
+.demo #reading button { display: inline; padding: 0; min-height: 0; color: var(--accent); white-space: normal; text-decoration: underline; }
+.demo #reading .tag { color: #92dca4; }
+.demo #reading code { color: var(--accent); }
+.demo #map { position: relative; overflow: auto; }
+.demo #map svg { position: absolute; width: 100%; height: 100%; stroke: var(--accent); stroke-width: 1.2; opacity: .7; }
+.demo #map button { position: absolute; transform: translate(-50%, -50%); background: var(--panel); border: 1px solid var(--line); max-width: 31%; }
+.demo #map button::before { content: ""; background: var(--accent); border-radius: 50%; width: .5rem; height: .5rem; flex: none; }
+.demo #map [aria-pressed="true"]::before { background: #92dca4; }
+.demo #map button:hover { border-color: var(--accent); }
+.demo #map.dense { display: flex; flex-wrap: wrap; align-content: flex-start; gap: .6rem; padding: 1rem; }
+.demo #map.dense button { position: static; transform: none; max-width: 100%; }
+.demo #map.dense div { width: 100%; color: var(--muted); overflow-wrap: anywhere; }
+.demo #map.dense button { display: inline-flex; }
+.demo .status { padding: .35rem .7rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .73rem; gap: .8rem; }
+.demo .status span:first-child { border: 1px solid var(--line); border-radius: .32rem; background: #2a293c; padding-inline: .42rem; }
+.demo #word-count { margin-left: auto; }
+.demo dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: .6rem; width: min(22rem, 90vw); padding: 1.3rem; }
+.demo dialog::backdrop { background: #080811b8; }
+.demo dialog p { color: var(--muted); font-size: .95rem; }
+.demo dialog .actions { justify-content: flex-end; }
+
+@media (max-width: 1120px) and (min-width: 901px), (max-width: 620px) {
+  .demo .workbench { grid-template-columns: minmax(0, 1fr); }
+  .demo .explorer { display: none; }
+  .demo .tools #reset span, .demo .tools strong { display: none; }
+}
+@media (max-width: 560px) {
+  .demo .tools, .demo .notebar { gap: .15rem; padding-inline: .32rem; }
+  .demo .tools button, .demo .notebar > button { padding-inline: .42rem; min-height: 2.3rem; }
+  .demo .tools strong { display: flex; margin: 0; padding: 0 .3rem 0 0; border-right: none; font-size: 0; gap: 0; }
+  .demo .tools button:not(#new-note) span, .demo #edit span, .demo #note-count { display: none; }
+  .demo textarea, .demo #reading { padding: .95rem; }
+  .demo .status { gap: .35rem; font-size: .71rem; }
+  .demo #tabs button { max-width: 6rem; }
+}
