@@ -44,7 +44,7 @@ For a portable copy, extract the archive and run `notewiz.exe` on Windows or `./
 
 </details>
 
-[Website and demo](https://batchrouter.github.io/NoteWiz/) · [Latest release](https://github.com/BatchRouter/NoteWiz/releases/latest) · [Feature guide](docs/features.md) · [Sync setup](CLOUD.md) · [Report an issue](https://github.com/BatchRouter/NoteWiz/issues)
+[Website and demo](https://batchrouter.github.io/NoteWiz/) · [Manual](https://batchrouter.github.io/DocWiz/notewiz/) · [Latest release](https://github.com/BatchRouter/NoteWiz/releases/latest) · [Feature guide](docs/features.md) · [Sync setup](CLOUD.md) · [Report an issue](https://github.com/BatchRouter/NoteWiz/issues)
 
 [![Build and release](https://github.com/BatchRouter/NoteWiz/actions/workflows/build.yml/badge.svg)](https://github.com/BatchRouter/NoteWiz/actions/workflows/build.yml) [![Website](https://github.com/BatchRouter/NoteWiz/actions/workflows/pages.yml/badge.svg)](https://github.com/BatchRouter/NoteWiz/actions/workflows/pages.yml)
 
@@ -65,6 +65,8 @@ On macOS, use **Command** in place of **Ctrl**. Press **Ctrl+P** to find a comma
 - **Find connections.** Search the text of every note, filter by tag, follow backlinks or open the graph with **Ctrl+G**.
 - **Recover a note.** Open **Settings → Vault → History & trash** to inspect an earlier version or recover a deleted note as a new file.
 - **Sync by choice.** Use your own Google Drive or a private GitHub repository. The app encrypts notes and managed images before upload. Local files stay readable on disk.
+
+In builds with DesignWiz 0.9 or later, the **Show settings borders** switch in ShellWiz controls outlines around the NoteWiz settings sidebar and groups.
 
 Open **Settings → Editor** to change the text size, switch to a monospace font or adjust the autosave delay. The [feature guide](docs/features.md) covers the six settings pages and keyboard shortcuts.
 
@@ -98,6 +100,26 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Run `target/release/notewiz.exe` on Windows or `./target/release/notewiz` on Linux and macOS. Pass an existing folder path as the first argument to open it for this session.
+
+### Live development
+
+Use a disposable account and a new, empty vault outside any synced folder. Leave sync off and keep real notes elsewhere. The first argument must be the absolute path of an existing folder. Save all work before editing. On Windows, a rebuild can close the old window without prompting.
+
+Check out [CoreWiz](https://github.com/BatchRouter/CoreWiz) beside NoteWiz. From the CoreWiz folder, run [live mode](https://github.com/BatchRouter/CoreWiz/blob/dev/AI/instructions/live.md) with Python 3.10 or later in a POSIX shell.
+
+```sh
+vault=$(mktemp -d /tmp/notewiz.XXXXXXXX) &&
+python3 scripts/live.py NoteWiz "$vault" --from .. --folder ../NoteWiz
+```
+
+In Windows PowerShell, create a fresh vault and pass its full path.
+
+```powershell
+$vault = New-Item -ItemType Directory -ErrorAction Stop -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+py -3 scripts/live.py NoteWiz "$($vault.FullName)" --from .. --folder ../NoteWiz
+```
+
+Save a source change and check the new window after the rebuild. Close the window to stop the watcher.
 
 ## The Wiz family
 

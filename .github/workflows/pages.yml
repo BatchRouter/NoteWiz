@@ -8,7 +8,7 @@ on:
 permissions: {}
 jobs:
   website:
-    uses: BatchRouter/BuildWiz/.github/workflows/pages.yml@8dc0a1ea1dd1688672bca07d7459dde976b51df8
+    uses: BatchRouter/BuildWiz/.github/workflows/pages.yml@fbdfbb455fb08b9e60aa13e86c605d3d18d802aa # v1.8.2
     with:
       check: scripts/site.py
     permissions:

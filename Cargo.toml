@@ -17,7 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png","jpeg","
 arboard = "3"
 pulldown-cmark = { version = "0.13", default-features = false }
 eframe = { version = "=0.34.3", default-features = false, features = ["default_fonts", "glow", "accesskit", "wayland", "x11"] }
-wiz-ui = { git = "https://github.com/BatchRouter/DesignWiz.git", rev = "8f667b6824c641daf30dabe8a515652957210234", features = ["window"] }
+wiz-ui = { git = "https://github.com/BatchRouter/DesignWiz.git", rev = "b06f703e614d0c22d9ce2803d550a06e2d779ea9", features = ["window"] }
 egui_commonmark = { version = "0.23", default-features = false, features = ["pulldown_cmark"] }
 anyhow = "1"
 serde = {version = "1", features = ["derive"]}
@@ -43,4 +43,4 @@ debug = 0
 [profile.release]
 strip = "symbols"
 [patch.crates-io]
-winit = { git = "https://github.com/BatchRouter/DesignWiz.git", rev = "8f667b6824c641daf30dabe8a515652957210234" }
+winit = { git = "https://github.com/BatchRouter/DesignWiz.git", rev = "b06f703e614d0c22d9ce2803d550a06e2d779ea9" }
