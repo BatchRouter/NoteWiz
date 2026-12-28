@@ -1,8 +1,11 @@
 mod accounts;
+#[cfg(debug_assertions)]
+mod captures;
 mod dialogs;
 mod editor;
 mod icons;
 mod review;
+mod settings;
 mod workspace;
 use crate::{
     sync::{Provider, Sync},
@@ -60,6 +63,7 @@ struct Desk {
     id: String,
     body: String,
     dirty: Option<Instant>,
+    failed_save: Option<Instant>,
     error: Option<String>,
     sync: Sync,
     account: accounts::Accounts,
@@ -73,12 +77,18 @@ struct Desk {
     folded: BTreeSet<String>,
     dialog: Option<Dialog>,
     field: String,
+    command_index: usize,
     focus: bool,
     view: View,
     cache: egui_commonmark::CommonMarkCache,
     jump: Option<usize>,
     epoch: u64,
     shared_theme: bool,
+    prefs: settings::Preferences,
+    pages: wiz_ui::settings::SettingsState,
+    settings_error: Option<String>,
+    #[cfg(debug_assertions)]
+    capture: Option<captures::Capture>,
 }
 
 fn theme_file() -> Option<PathBuf> {
@@ -108,7 +118,12 @@ fn shared_theme(path: Option<PathBuf>) -> bool {
 }
 pub fn app(cc: &eframe::CreationContext<'_>, root: PathBuf) -> Box<dyn eframe::App> {
     let mut desk = Desk::new(root);
+    #[cfg(debug_assertions)]
+    if captures::start(&mut desk, &cc.egui_ctx) {
+        return Box::new(desk);
+    }
     desk.shared_theme = shared_theme(theme_file());
+    desk.prefs = settings::Preferences::load();
     apply_theme(&cc.egui_ctx, desk.shared_theme);
     Box::new(desk)
 }
@@ -121,6 +136,7 @@ impl Desk {
             id: String::new(),
             body: String::new(),
             dirty: None,
+            failed_save: None,
             error: None,
             sync: Sync::default(),
             account: accounts::Accounts::load(&root),
@@ -134,12 +150,18 @@ impl Desk {
             folded: BTreeSet::new(),
             dialog: None,
             field: String::new(),
+            command_index: 0,
             focus: false,
             view: View::Edit,
             cache: Default::default(),
             jump: None,
             epoch: 0,
             shared_theme: false,
+            prefs: Default::default(),
+            pages: Default::default(),
+            settings_error: None,
+            #[cfg(debug_assertions)]
+            capture: None,
         };
         desk.load(desk.root.clone());
         desk
@@ -201,6 +223,7 @@ impl Desk {
         let Some(index) = self.index.position(&self.id) else {
             return false;
         };
+        self.failed_save = None;
         match vault::save(
             &self.root,
             &self.id,
@@ -217,6 +240,7 @@ impl Desk {
                 true
             }
             Err(err) => {
+                self.failed_save = self.dirty;
                 self.error = Some(err.to_string());
                 false
             }
@@ -246,8 +270,17 @@ impl Desk {
         }
     }
     fn prompt(&mut self, dialog: Dialog, value: &str) {
+        if matches!(dialog, Dialog::Cloud | Dialog::Settings) {
+            self.pages = wiz_ui::settings::SettingsState::on_page(if dialog == Dialog::Cloud {
+                "sync"
+            } else {
+                "appearance"
+            });
+            self.settings_error = None;
+        }
         self.dialog = Some(dialog);
         self.field = value.into();
+        self.command_index = 0;
         self.focus = true;
     }
     fn daily(&mut self) {
@@ -305,6 +338,10 @@ impl Desk {
             return;
         }
         let key = |key| ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
+        if key(Key::Comma) {
+            self.prompt(Dialog::Settings, "");
+            return;
+        }
         if key(Key::N) {
             self.prompt(Dialog::New, "");
         }
@@ -325,6 +362,7 @@ impl Desk {
             self.flush();
         }
         if key(Key::E) {
+            self.jump = None;
             self.view = if self.view == View::Edit {
                 View::Read
             } else {
@@ -339,6 +377,9 @@ impl Desk {
         }
         if key(Key::Backslash) {
             self.left = !self.left;
+            if self.left && ui.ctx().content_rect().width() < 950. {
+                self.right = false;
+            }
         }
     }
 }
@@ -361,10 +402,12 @@ impl Desk {
         if ctx.input(|i| i.viewport().close_requested()) && (self.sync.locked() || !self.flush()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        if self.error.is_none()
-            && let Some(at) = self.dirty
+        // A failed write waits for a new edit or a manual retry. Unrelated alerts
+        // (such as an image import error) must never disable autosave.
+        if let Some(at) = self.dirty
+            && self.failed_save != Some(at)
         {
-            let delay = Duration::from_millis(450);
+            let delay = Duration::from_millis(self.prefs.autosave_ms);
             if at.elapsed() >= delay {
                 self.flush();
             } else {
@@ -377,6 +420,8 @@ impl Desk {
         }
         self.workspace(ui);
         self.dialogs(&ctx);
+        #[cfg(debug_assertions)]
+        self.capture_step(&ctx);
     }
 }
 

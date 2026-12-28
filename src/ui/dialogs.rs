@@ -3,10 +3,14 @@ use super::*;
 impl Desk {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialog else { return };
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.dialog = None;
+        if matches!(
+            dialog,
+            Dialog::Settings | Dialog::Cloud | Dialog::SyncGoogle | Dialog::SyncGithub
+        ) {
+            self.settings_window(ctx, dialog);
             return;
         }
+        let colors = wiz_ui::palette(ctx);
         let title = match dialog {
             Dialog::New => "New note",
             Dialog::SaveCopy => "Save a separate copy",
@@ -14,31 +18,34 @@ impl Desk {
             Dialog::Commands => "Command palette",
             Dialog::Trash => "Move to trash?",
             Dialog::Discard => "Discard unsaved edits?",
-            Dialog::Cloud => "Accounts & sync",
-            Dialog::Settings => "Settings",
-            Dialog::SyncGoogle => "Sync with Google Drive?",
-            Dialog::SyncGithub => "Sync with GitHub?",
             Dialog::Recovery => "Recover notes & history",
             Dialog::Conflicts => "Review sync conflicts",
+            _ => return,
         };
-        let mut visible = true;
-        let width = match dialog {
-            Dialog::Conflicts | Dialog::Recovery => {
-                (ctx.content_rect().width() - 72.).clamp(510., 988.)
-            }
-            Dialog::Settings => 490.,
-            _ => 430.,
-        };
-        egui::Window::new(title)
-            .id(egui::Id::new(("prompt", dialog as u8)))
-            .open(&mut visible)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0., -8.))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(width)
+        let large = matches!(dialog, Dialog::Conflicts | Dialog::Recovery);
+        let width = (ctx.content_rect().width() - 72.).min(if large { 960. } else { 480. });
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new(("notewiz-dialog", dialog as u8)))
+            .backdrop_color(colors.bg.gamma_multiply(0.75))
+            .frame(
+                Frame::new()
+                    .fill(colors.panel)
+                    .stroke(Stroke::new(1_f32, colors.line))
+                    .corner_radius(10)
+                    .inner_margin(16),
+            )
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 9.;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).strong().size(19.));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close = ui
+                            .add(wiz_ui::Button::quiet(Icon::Close, "Close"))
+                            .clicked();
+                    });
+                });
+                ui.separator();
                 if self.sync.busy()
                     && matches!(
                         dialog,
@@ -50,10 +57,10 @@ impl Desk {
                     return;
                 }
                 match dialog {
-                    Dialog::Settings => self.settings(ui),
+                    Dialog::Settings | Dialog::Cloud | Dialog::SyncGoogle | Dialog::SyncGithub => {
+                        unreachable!()
+                    }
                     Dialog::Commands => self.palette(ui),
-                    Dialog::Cloud => self.accounts(ui),
-                    Dialog::SyncGoogle | Dialog::SyncGithub => self.confirm_sync(ui, dialog),
                     Dialog::Recovery => self.recovery(ui),
                     Dialog::Conflicts => self.conflicts(ui),
                     Dialog::New | Dialog::SaveCopy | Dialog::Rename => self.name_dialog(ui, dialog),
@@ -82,53 +89,15 @@ impl Desk {
                         .on_hover_text(e);
                 }
             });
-        if !visible {
+        if (close || modal.should_close()) && self.dialog == Some(dialog) {
             self.dialog = None;
         }
-    }
-
-    fn settings(&mut self, ui: &mut Ui) {
-        ui.heading("Appearance");
-        let mut follow = self.shared_theme;
-        if wiz_ui::switch(ui, &mut follow, "Follow the ShellWiz theme").changed() {
-            let result = theme_file()
-                .ok_or_else(|| anyhow::anyhow!("No settings folder"))
-                .and_then(|path| save_theme(&path, follow));
-            match result {
-                Ok(()) => {
-                    self.shared_theme = follow;
-                    apply_theme(ui.ctx(), follow);
-                }
-                Err(err) => self.error = Some(err.to_string()),
-            }
-        }
-        ui.label(if self.shared_theme {
-            "ShellWiz controls the colors of this window."
-        } else {
-            "NoteWiz uses its own purple palette."
-        });
-        ui.separator();
-        ui.label("Current vault");
-        ui.monospace(self.root.display().to_string());
-        if ui
-            .add(wiz_ui::Button::secondary(
-                Icon::Folder,
-                "Open another folder",
-            ))
-            .clicked()
-        {
-            self.dialog = None;
-            self.select_folder();
-        }
-        if ui.button("Recover notes & history").clicked() {
-            self.prompt(Dialog::Recovery, "");
-        }
-        ui.label(concat!("NoteWiz ", env!("CARGO_PKG_VERSION")));
     }
 
     fn prompt_field(&mut self, ui: &mut Ui, hint: &str) -> bool {
         let r = ui.add(
             TextEdit::singleline(&mut self.field)
+                .margin(egui::Margin::symmetric(10, 8))
                 .desired_width(f32::INFINITY)
                 .hint_text(hint),
         );
@@ -140,74 +109,134 @@ impl Desk {
     }
 
     fn palette(&mut self, ui: &mut Ui) {
+        let previous = self.field.clone();
+        let up = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
+        let down = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
+        if up || down {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            self.focus = true;
+        }
         let enter = self.prompt_field(ui, "Find a command");
-        let query = self.field.to_lowercase();
-        let mut first = true;
-        ScrollArea::vertical().max_height(310.).show(ui, |ui| {
-            for (label, hint) in [
-                ("New note", "Ctrl+N"),
-                ("Find note", "Ctrl+O"),
-                ("Open folder", ""),
-                ("Today's note", "Ctrl+D"),
-                ("Graph view", "Ctrl+G"),
-                ("Toggle reading view", "Ctrl+E"),
-                ("Accounts & sync", ""),
-                ("Recover notes & history", ""),
-                ("Review sync conflicts", ""),
-                ("Attach image", ""),
-                ("Paste image", "Ctrl+Shift+V"),
-                ("Settings", ""),
-                ("Rename or move", ""),
-                ("Move to trash", ""),
-                ("Reload vault", "Ctrl+R"),
-            ] {
-                if !label.to_lowercase().contains(&query) {
-                    continue;
-                }
-                if self.id.is_empty()
-                    && matches!(
-                        label,
-                        "Rename or move" | "Move to trash" | "Attach image" | "Paste image"
-                    )
-                {
-                    continue;
-                }
-                if ui.button(format!("{label}     {hint}")).clicked() || first && enter {
-                    self.dialog = None;
-                    match label {
-                        "New note" => self.prompt(Dialog::New, ""),
-                        "Find note" => {
-                            self.left = true;
-                            self.search_focus = true;
-                        }
-                        "Open folder" => self.select_folder(),
-                        "Today's note" => self.daily(),
-                        "Graph view" => self.view = View::Graph,
-                        "Toggle reading view" => {
-                            self.view = if self.view == View::Edit {
-                                View::Read
-                            } else {
-                                View::Edit
-                            }
-                        }
-                        "Settings" => self.prompt(Dialog::Settings, ""),
-                        "Accounts & sync" => self.prompt(Dialog::Cloud, ""),
-                        "Rename or move" => self.prompt(Dialog::Rename, &self.id.clone()),
-                        "Move to trash" => self.prompt(Dialog::Trash, ""),
-                        "Review sync conflicts" => self.prompt(Dialog::Conflicts, ""),
-                        "Recover notes & history" => self.prompt(Dialog::Recovery, ""),
-                        "Attach image" => self.attach(false),
-                        "Paste image" => self.attach(true),
-                        _ => {
-                            if self.flush() {
-                                self.load(self.root.clone());
-                            }
-                        }
-                    }
-                    break;
-                }
-                first = false;
+        let query = self.field.trim().to_lowercase();
+        let commands = [
+            ("New note", Icon::Plus, "N"),
+            ("Find note", Icon::Search, "O"),
+            ("Open folder", Icon::Folder, ""),
+            ("Today's note", Icon::Calendar, "D"),
+            ("Graph view", Icon::Network, "G"),
+            ("Toggle reading view", Icon::Text, "E"),
+            ("Accounts & sync", Icon::Drive, ""),
+            ("Recover notes & history", Icon::Recovery, ""),
+            ("Review sync conflicts", Icon::Warning, ""),
+            ("Attach image", Icon::Image, ""),
+            ("Paste image", Icon::Clipboard, "Shift+V"),
+            ("Settings", Icon::Settings, ","),
+            ("Rename or move", Icon::Edit, ""),
+            ("Move to trash", Icon::Trash, ""),
+            ("Reload vault", Icon::Refresh, "R"),
+        ];
+        let matches = commands
+            .into_iter()
+            .filter(|(label, _, _)| {
+                label.to_lowercase().contains(&query)
+                    && !(self.id.is_empty()
+                        && matches!(
+                            *label,
+                            "Rename or move"
+                                | "Move to trash"
+                                | "Attach image"
+                                | "Paste image"
+                                | "Toggle reading view"
+                        ))
+            })
+            .collect::<Vec<_>>();
+        let count = matches.len();
+        if count == 0 {
+            ui.weak("No commands match your search.");
+            if enter {
+                self.focus = true;
             }
+            return;
+        }
+        let reset = previous != self.field || self.command_index >= count;
+        self.command_index = if reset {
+            0
+        } else if down {
+            (self.command_index + 1) % count
+        } else if up {
+            (self.command_index + count - 1) % count
+        } else {
+            self.command_index
+        };
+        let key = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let height = 42. * count.min(6) as f32 - 2.;
+        ScrollArea::vertical()
+            .min_scrolled_height(height)
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                for (i, (label, icon, hint)) in matches.into_iter().enumerate() {
+                    let selected = i == self.command_index;
+                    let response = wiz_ui::Row::new(label)
+                        .icon(icon)
+                        .chosen(selected)
+                        .clickable()
+                        .show_with(ui, |ui| {
+                            if !hint.is_empty() {
+                                ui.weak(format!("{key}+{hint}"));
+                            }
+                        })
+                        .response;
+                    if selected && (reset || down || up) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() || selected && enter {
+                        self.dialog = None;
+                        match label {
+                            "New note" => self.prompt(Dialog::New, ""),
+                            "Find note" => {
+                                self.left = true;
+                                self.search_focus = true;
+                            }
+                            "Open folder" => self.select_folder(),
+                            "Today's note" => self.daily(),
+                            "Graph view" => self.view = View::Graph,
+                            "Toggle reading view" => {
+                                self.view = if self.view == View::Edit {
+                                    View::Read
+                                } else {
+                                    View::Edit
+                                }
+                            }
+                            "Settings" => self.prompt(Dialog::Settings, ""),
+                            "Accounts & sync" => self.prompt(Dialog::Cloud, ""),
+                            "Rename or move" => self.prompt(Dialog::Rename, &self.id.clone()),
+                            "Move to trash" => self.prompt(Dialog::Trash, ""),
+                            "Review sync conflicts" => self.prompt(Dialog::Conflicts, ""),
+                            "Recover notes & history" => self.prompt(Dialog::Recovery, ""),
+                            "Attach image" => self.attach(false),
+                            "Paste image" => self.attach(true),
+                            "Reload vault" => {
+                                if self.flush() {
+                                    self.load(self.root.clone());
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                        break;
+                    }
+                }
+            });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.weak(format!("{} of {count}", self.command_index + 1));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.weak("↑ ↓  Select      Enter  Run      Esc  Close");
+            });
         });
     }
 
@@ -254,7 +283,14 @@ impl Desk {
                             ui.label(short(id, 52)).on_hover_text(id);
                         }
                     });
-                if ui.button("Rename and update links").clicked() || enter {
+                if ui
+                    .add(wiz_ui::Button::primary(
+                        Icon::Edit,
+                        "Rename and update links",
+                    ))
+                    .clicked()
+                    || enter
+                {
                     match vault::preview_rename(&self.notes, &self.id, &name)
                         .and_then(|current| vault::apply_rename(&self.root, &current))
                     {
@@ -277,13 +313,16 @@ impl Desk {
             return;
         }
         if ui
-            .button(if dialog == Dialog::New {
-                "Create note"
-            } else {
-                "Save copy"
-            })
+            .add_enabled(
+                !name.is_empty(),
+                if dialog == Dialog::New {
+                    wiz_ui::Button::primary(Icon::Plus, "Create note")
+                } else {
+                    wiz_ui::Button::primary(Icon::Copy, "Save copy")
+                },
+            )
             .clicked()
-            || enter
+            || (enter && !name.is_empty())
         {
             if dialog == Dialog::SaveCopy {
                 match vault::save(&self.root, &name, &self.body, None) {

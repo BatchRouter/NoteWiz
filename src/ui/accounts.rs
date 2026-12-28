@@ -1,4 +1,102 @@
 use super::*;
+
+use std::sync::mpsc;
+use wiz_ui::{Button as Action, Icon as Glyph, Row, settings::settings_card};
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Method {
+    #[default]
+    Token,
+    Browser,
+    Cli,
+}
+#[derive(Clone, Copy, PartialEq, Default)]
+enum KeyMode {
+    #[default]
+    Existing,
+    New,
+}
+#[derive(Clone, Copy)]
+struct LocalState {
+    signed_in: bool,
+    browser_ready: bool,
+}
+type Probe = Result<LocalState, String>;
+
+#[derive(Default)]
+struct Connection {
+    reply: Option<mpsc::Receiver<Probe>>,
+    state: Option<Probe>,
+}
+
+impl Connection {
+    fn check(&mut self, ctx: &egui::Context, p: Provider) {
+        if let Some(rx) = &self.reply {
+            match rx.try_recv() {
+                Ok(state) => self.state = Some(state),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.state = Some(Err("Account check interrupted.".into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+            }
+            self.reply = None;
+        }
+        if self.state.is_some() {
+            return;
+        }
+        if cfg!(test) || (cfg!(debug_assertions) && std::env::var_os("NOTEWIZ_PREVIEW").is_some()) {
+            self.state = Some(Ok(LocalState {
+                signed_in: false,
+                browser_ready: false,
+            }));
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.reply = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let state = crate::cloud::connection(p)
+                .map(|(signed_in, browser_ready)| LocalState {
+                    signed_in,
+                    browser_ready,
+                })
+                .map_err(|e| format!("Unlock your device credential store and retry. {e}"));
+            let _ = tx.send(state);
+            ctx.request_repaint();
+        });
+    }
+}
+
+fn action(ui: &mut Ui, button: Action<'_>, id: &str) -> bool {
+    let response = ui.add(button);
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(id), response.rect));
+    let _ = id;
+    response.clicked()
+}
+
+fn muted(ui: &mut Ui, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .color(wiz_ui::palette(ui.ctx()).muted)
+            .small(),
+    );
+}
+
+fn input(ui: &mut Ui, label: &str, value: &mut String, password: bool) {
+    ui.label(label);
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .password(password)
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(10, 7)),
+    );
+}
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -43,6 +141,7 @@ struct Fields {
     creating: bool,
     recorded: bool,
     reveal: bool,
+    copied: bool,
 }
 impl Drop for Fields {
     fn drop(&mut self) {
@@ -61,8 +160,18 @@ pub(super) struct Accounts {
     due: Instant,
     failures: u32,
     pending: bool,
+    signing_out: Option<Provider>,
+    connection: Connection,
+    method: Method,
+    manual: bool,
+    message: Option<String>,
 }
 impl Accounts {
+    #[cfg(debug_assertions)]
+    pub(super) fn preview_github(&mut self) {
+        self.selected = Provider::Github;
+        self.connection = Connection::default();
+    }
     pub(super) fn load(root: &Path) -> Self {
         let file = root
             .canonicalize()
@@ -86,6 +195,11 @@ impl Accounts {
             due: Instant::now() + Duration::from_secs(30),
             failures: 0,
             pending: false,
+            signing_out: None,
+            connection: Connection::default(),
+            method: Method::Token,
+            manual: false,
+            message: None,
         }
     }
     pub(super) fn changed(&mut self) {
@@ -138,8 +252,27 @@ impl Desk {
             Some(Dialog::Cloud | Dialog::SyncGoogle | Dialog::SyncGithub)
         ) {
             self.account.fields = Fields::default();
+            self.account.connection = Connection::default();
+            self.account.message = None;
+            self.account.manual = false;
         }
-        if self.sync.poll() && self.account.running.is_some() {
+        let done = self.sync.poll();
+        if done && self.account.running.is_none() {
+            self.account.connection = Connection::default();
+            if self.sync.success {
+                self.account.fields = Fields::default();
+                self.account.manual = false;
+                self.account.message = None;
+            }
+            let signout = self.account.signing_out.take();
+            if self.sync.success
+                && signout.is_some_and(|p| self.account.schedule.provider() == Some(p))
+            {
+                self.account.schedule = Schedule::default();
+                self.persist_schedule();
+            }
+        }
+        if done && self.account.running.is_some() {
             self.account.finish(self.sync.success);
             if self.sync.success {
                 self.persist_schedule();
@@ -199,157 +332,575 @@ impl Desk {
         }
     }
     pub(super) fn accounts(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 7.;
         if self.sync.busy() {
-            ui.spinner();
-            ui.label(&self.sync.status);
-            if ui.button("Continue writing").clicked() {
-                self.dialog = None;
-            }
+            settings_card(ui, "Sync activity", None, |ui| {
+                wiz_ui::working(ui, "Sync activity");
+                ui.label(&self.sync.status);
+                if action(
+                    ui,
+                    Action::secondary(Glyph::Edit, "Continue writing"),
+                    "continue",
+                ) {
+                    self.dialog = None;
+                }
+            });
             return;
         }
-        let height = (ui.ctx().content_rect().height() - 162.).clamp(270., 565.);
-        ScrollArea::vertical().id_salt("accounts").max_height(height).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui|{
-                for p in [Provider::Google,Provider::Github]{
-                    if ui.selectable_label(self.account.selected==p,name(p)).clicked(){
-                        self.account.selected=p;
-                        self.account.fields=Fields::default();
-                    }
-                }
+        if wiz_ui::tabs(
+            ui,
+            "Cloud provider",
+            &mut self.account.selected,
+            &[
+                (Provider::Google, Glyph::Drive, "Google Drive"),
+                (Provider::Github, Glyph::Code, "GitHub"),
+            ],
+        )
+        .changed()
+        {
+            self.account.fields = Fields::default();
+            self.account.connection = Connection::default();
+            self.account.method = Method::Token;
+            self.account.message = None;
+            self.account.manual = false;
+            self.sync.status.clear();
+        }
+        let p = self.account.selected;
+        self.account.connection.check(ui.ctx(), p);
+        ui.add_space(5.);
+        let Some(state) = self.account.connection.state.clone() else {
+            settings_card(ui, "Checking saved sign-in", None, |ui| {
+                wiz_ui::working(ui, "Reading account settings");
+                muted(ui, "Unlock your system credential store if prompted.");
             });
-            let p=self.account.selected;
-            let google=p==Provider::Google;
-            ui.label(if google{"Your private Drive app folder. Sign in with a Google desktop client."}else{"Use your private notewiz-vault repository. Install the GitHub App on that repository only, or use a fine-grained token."});
-            if !self.sync.status.is_empty(){ui.label(&self.sync.status);}
-            if self.notes.iter().any(|note|note.id.starts_with("Conflicts/"))
-                && ui.button("Review sync conflicts").clicked() {
-                self.prompt(Dialog::Conflicts,"");
+            return;
+        };
+        let local = match state {
+            Ok(info) => info,
+            Err(report) => {
+                settings_card(ui, "Account settings unavailable", Some(&report), |ui| {
+                    if action(
+                        ui,
+                        Action::secondary(Glyph::Refresh, "Check again"),
+                        "retry",
+                    ) {
+                        self.account.connection = Connection::default();
+                    }
+                });
+                return;
             }
-            ui.horizontal_wrapped(|ui|{
-                if ui.button(format!("Sign in with {}",name(p))).clicked(){
-                    self.account.fields=Fields::default();
-                    self.stop_auto();
-                    self.sync.start(&self.root,p,"login");
+        };
+        if !self.sync.status.is_empty() {
+            let color = wiz_ui::palette(ui.ctx());
+            ui.colored_label(
+                if self.sync.success {
+                    color.accent
+                } else {
+                    color.danger
+                },
+                &self.sync.status,
+            );
+        }
+        if local.signed_in {
+            self.connected(ui, p);
+        } else {
+            self.setup_provider(ui, p, local.browser_ready);
+        }
+        if self
+            .notes
+            .iter()
+            .any(|note| note.id.starts_with("Conflicts/"))
+            && action(
+                ui,
+                Action::secondary(Glyph::Warning, "Review conflicts"),
+                "conflicts",
+            )
+        {
+            self.prompt(Dialog::Conflicts, "");
+        }
+    }
+
+    fn connected(&mut self, ui: &mut Ui, p: Provider) {
+        let synced =
+            self.account.schedule.provider() == Some(p) && self.account.schedule.last.is_some();
+        let target = if p == Provider::Google {
+            "Private Drive app folder"
+        } else {
+            "Private notewiz-vault repository"
+        };
+        settings_card(ui, &format!("{} connected", name(p)), None, |ui| {
+            Row::new(target)
+                .icon(Glyph::Success)
+                .line("Signed in on this device")
+                .show(ui);
+            ui.horizontal_wrapped(|ui| {
+                if action(
+                    ui,
+                    Action::primary(
+                        Glyph::Refresh,
+                        if synced { "Sync now" } else { "Set up sync" },
+                    ),
+                    "setup-sync",
+                ) {
+                    self.account.fields = Fields::default();
+                    self.prompt(
+                        if p == Provider::Google {
+                            Dialog::SyncGoogle
+                        } else {
+                            Dialog::SyncGithub
+                        },
+                        "",
+                    );
                 }
-                if ui.button("Sync now…").clicked(){
-                    self.account.fields=Fields::default();
-                    self.prompt(if google{Dialog::SyncGoogle}else{Dialog::SyncGithub},"");
-                }
-                if ui.button("Sign out").clicked(){
-                    self.stop_auto();
-                    self.account.fields=Fields::default();
-                    if self.account.schedule.provider()==Some(p){
-                        self.account.schedule=Schedule::default();
-                        self.persist_schedule();
+                if action(ui, Action::quiet(Glyph::Power, "Sign out"), "sign-out") {
+                    if self.account.schedule.provider() == Some(p) {
+                        self.stop_auto();
                     }
-                    self.sync.start(&self.root,p,"logout");
+                    self.account.fields = Fields::default();
+                    self.account.signing_out = Some(p);
+                    self.sync.start(&self.root, p, "logout");
                 }
             });
-            if self.account.schedule.provider()==Some(p) {
-                if let Some(last)=&self.account.schedule.last {ui.small(format!("Last successful sync on this device · {last}"));}
-                if wiz_ui::switch(ui,&mut self.account.schedule.enabled,"Sync this folder automatically while open").changed(){
-                    self.account.due=Instant::now()+Duration::from_secs(15);
+        });
+        if synced {
+            settings_card(ui, "Automatic sync", None, |ui| {
+                let last = self.account.schedule.last.as_deref().unwrap_or_default();
+                if Row::new("Sync while this vault is open")
+                    .icon(Glyph::Refresh)
+                    .line(&format!("Last sync · {last}"))
+                    .show_with(ui, |ui| {
+                        wiz_ui::switch(ui, &mut self.account.schedule.enabled, "Automatic sync")
+                    })
+                    .inner
+                    .changed()
+                {
+                    self.account.due = Instant::now() + Duration::from_secs(15);
                     self.persist_schedule();
                 }
-                if self.account.schedule.enabled{
-                    ui.small("Checks every minute. Changes and deletions transfer both ways. Failed syncs retry with increasing delays.");
-                }
-            }else{ui.small("Automatic sync becomes available after your first successful sync.");}
-            ui.separator();
-            ui.collapsing("Browser sign-in setup",|ui|{
-                ui.label(if google{"Enable Drive API and create a Desktop app in Google Cloud. Paste its client details below."}else{"Enter a GitHub App client ID with device flow enabled and Contents read/write permission."});
-                ui.hyperlink_to("Open provider settings",if google{"https://console.cloud.google.com/auth/clients"}else{"https://github.com/settings/apps"});
-                let f=&mut self.account.fields;
-                if google && ui.button("Import Google Desktop client file...").clicked()
-                    && let Some(file)=rfd::FileDialog::new().add_filter("Google OAuth client", &["json"]).pick_file(){
-                    match desktop_client(&file){
-                        Ok((id,secret))=>{
-                            f.id=id;
-                            f.secret.zeroize();
-                            f.secret=secret;
-                            self.error=None;
-                        }
-                        Err(err)=>self.error=Some(err.to_string()),
-                    }
-                }
-                ui.add(TextEdit::singleline(&mut f.id).hint_text("Client ID").desired_width(f32::INFINITY));
-                if google{ui.add(TextEdit::singleline(&mut f.secret).password(true).hint_text("Desktop client secret").desired_width(f32::INFINITY));}
-                if ui.add_enabled(!f.id.trim().is_empty() && (!google || !f.secret.trim().is_empty()),egui::Button::new("Save on this device")).clicked(){
-                    let mut fields=std::mem::take(f);
-                    self.stop_auto();
-                    self.sync.configure(p,fields.id.trim().into(),std::mem::take(&mut fields.secret));
+                if self.account.schedule.enabled {
+                    muted(
+                        ui,
+                        "Checks every minute. Edits and deletions sync both ways. Failed transfers retry automatically.",
+                    );
                 }
             });
-            if !google{
-                ui.collapsing("Connect with a restricted token",|ui|{
-                    ui.label("Select only your private notewiz-vault repository and grant Contents read and write. Initialize the repository with a README first.");
-                    ui.hyperlink_to("Create a fine-grained token","https://github.com/settings/personal-access-tokens/new");
-                    ui.add(TextEdit::singleline(&mut self.account.fields.token).password(true).hint_text("Fine-grained GitHub token").desired_width(f32::INFINITY));
-                    if ui.button("Connect token").clicked(){
-                        self.stop_auto();
-                        self.sync.token(std::mem::take(&mut self.account.fields.token));
+        } else {
+            settings_card(
+                ui,
+                "Vault encryption",
+                Some(
+                    "Create a recovery key for your first sync or enter the key from another device. Automatic sync is available after the first transfer.",
+                ),
+                |ui| {
+                    Row::new("Local folder")
+                        .icon(Glyph::Folder)
+                        .line(&self.root.display().to_string())
+                        .show(ui);
+                },
+            );
+        }
+    }
+
+    fn setup_provider(&mut self, ui: &mut Ui, p: Provider, configured: bool) {
+        let google = p == Provider::Google;
+        if !google {
+            if wiz_ui::tabs(
+                ui,
+                "GitHub login method",
+                &mut self.account.method,
+                &[
+                    (Method::Token, Glyph::Lock, "Token"),
+                    (Method::Browser, Glyph::Network, "Browser"),
+                    (Method::Cli, Glyph::Code, "CLI"),
+                ],
+            )
+            .changed()
+            {
+                self.account.fields = Fields::default();
+                self.account.message = None;
+                self.sync.status.clear();
+            }
+            if self.account.method == Method::Token {
+                self.token_setup(ui);
+                self.local_info(ui);
+                return;
+            }
+            if self.account.method == Method::Cli {
+                settings_card(
+                    ui,
+                    "Use GitHub CLI",
+                    Some(
+                        "Connect the active gh account on this computer. Its token may have access to other repositories. NoteWiz copies it to the system credential store.",
+                    ),
+                    |ui| {
+                        ui.label("Run gh auth status to check the account. The first upload can create a private notewiz-vault repository.");
+                        if action(
+                            ui,
+                            Action::primary(Glyph::Link, "Connect GitHub CLI"),
+                            "cli",
+                        ) {
+                            self.sync.start(&self.root, p, "gh");
+                        }
+                        ui.hyperlink_to("Install GitHub CLI", "https://cli.github.com/");
+                    },
+                );
+                self.local_info(ui);
+                return;
+            }
+        }
+        if configured && !self.account.manual {
+            settings_card(
+                ui,
+                &format!("Connect {}", name(p)),
+                Some(if google {
+                    "Use your private Drive app folder. NoteWiz only requests access to its own data."
+                } else {
+                    "Install the GitHub App on your private notewiz-vault repository. Enter the code in your browser when prompted."
+                }),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if action(
+                            ui,
+                            Action::primary(Glyph::Link, "Sign in with browser"),
+                            "sign-in",
+                        ) {
+                            self.account.fields = Fields::default();
+                            self.sync.start(&self.root, p, "login");
+                        }
+                        if action(
+                            ui,
+                            Action::quiet(Glyph::Settings, "Edit setup"),
+                            "edit-client",
+                        ) {
+                            self.account.manual = true;
+                        }
+                    });
+                },
+            );
+        } else {
+            self.browser_setup(ui, p, configured);
+        }
+        self.local_info(ui);
+    }
+
+    fn local_info(&self, ui: &mut Ui) {
+        let folder = self.root.file_name().unwrap_or_default().to_string_lossy();
+        settings_card(ui, "This vault", None, |ui| {
+            Row::new(&folder)
+                .icon(Glyph::Folder)
+                .line(&self.root.display().to_string())
+                .show(ui);
+            Row::new("End-to-end encryption")
+                .icon(Glyph::Lock)
+                .line("Keep the recovery key outside your vault.")
+                .show(ui);
+        });
+    }
+
+    fn token_setup(&mut self, ui: &mut Ui) {
+        settings_card(
+            ui,
+            "Connect GitHub",
+            Some("Give NoteWiz access to one private repository with a fine-grained token."),
+            |ui| {
+                ui.hyperlink_to(
+                    "1. Create a private notewiz-vault repository",
+                    "https://github.com/new?name=notewiz-vault&visibility=private&readme=true",
+                );
+                muted(ui, "Use your personal account and include a README.");
+                ui.hyperlink_to(
+                    "2. Create a fine-grained token",
+                    "https://github.com/settings/personal-access-tokens/new",
+                );
+                muted(
+                    ui,
+                    "Select only notewiz-vault and grant Contents read and write.",
+                );
+                ui.add_space(4.);
+                input(
+                    ui,
+                    "Fine-grained token",
+                    &mut self.account.fields.token,
+                    true,
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let ready = self.account.fields.token.trim().starts_with("github_pat_");
+                    if ui
+                        .add_enabled(ready, Action::primary(Glyph::Link, "Connect GitHub"))
+                        .clicked()
+                    {
+                        self.sync
+                            .token(std::mem::take(&mut self.account.fields.token));
+                    }
+                    if !ready && !self.account.fields.token.trim().is_empty() {
+                        muted(ui, "Use a token starting with github_pat_");
                     }
                 });
-                ui.collapsing("Advanced · GitHub CLI",|ui|{
-                    ui.label("Copies the CLI credential to the system keychain. It may have access to other repositories.");
-                    if ui.button("Connect existing CLI account").clicked(){
-                        self.stop_auto();
-                        self.sync.start(&self.root,p,"gh");
+            },
+        );
+    }
+
+    fn browser_setup(&mut self, ui: &mut Ui, p: Provider, configured: bool) {
+        let google = p == Provider::Google;
+        let title = if google {
+            "Set up Google Drive"
+        } else {
+            "Set up a GitHub App"
+        };
+        let detail = if google {
+            "Import a Google desktop client once to enable browser sign-in on this device."
+        } else {
+            "Enable device flow and grant Contents read and write. Install the app only on your private notewiz-vault repository."
+        };
+        settings_card(ui, title, Some(detail), |ui| {
+            if google {
+                ui.hyperlink_to(
+                    "1. Enable Drive API",
+                    "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+                );
+                ui.hyperlink_to(
+                    "2. Create desktop client",
+                    "https://console.cloud.google.com/auth/clients/create",
+                );
+                muted(
+                    ui,
+                    "Choose Desktop app and download its JSON file. Use the same project on every device.",
+                );
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    if action(
+                        ui,
+                        Action::primary(Glyph::Open, "Import client JSON…"),
+                        "import",
+                    ) && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Google OAuth client", &["json"])
+                        .pick_file()
+                    {
+                        match desktop_client(&path) {
+                            Ok((id, secret)) => {
+                                self.account.fields = Fields::default();
+                                self.account.fields.id = id;
+                                self.account.fields.secret = secret;
+                                self.account.manual = true;
+                                self.account.message = Some(
+                                    "Imported client details. Save them to enable browser sign-in."
+                                        .into(),
+                                );
+                            }
+                            Err(e) => self.account.message = Some(e.to_string()),
+                        }
+                    }
+                    if action(
+                        ui,
+                        Action::secondary(
+                            if self.account.manual {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::Edit
+                            },
+                            if self.account.manual {
+                                "Hide details"
+                            } else {
+                                "Enter manually"
+                            },
+                        ),
+                        "manual",
+                    ) {
+                        self.account.manual = !self.account.manual;
+                        self.account.message = None;
+                        self.account.fields = Fields::default();
                     }
                 });
+            } else {
+                ui.hyperlink_to(
+                    "Open GitHub App settings",
+                    "https://github.com/settings/apps",
+                );
+            }
+            if let Some(message) = &self.account.message {
+                ui.label(message);
+            }
+            if self.account.manual || !google {
+                let f = &mut self.account.fields;
+                input(ui, "Client ID", &mut f.id, false);
+                if google {
+                    input(ui, "Desktop client secret", &mut f.secret, true);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let ready = !f.id.trim().is_empty() && (!google || !f.secret.trim().is_empty());
+                    if ui
+                        .add_enabled(ready, Action::primary(Glyph::Check, "Save on this device"))
+                        .clicked()
+                    {
+                        let mut fields = std::mem::take(f);
+                        self.sync.configure(
+                            p,
+                            fields.id.trim().into(),
+                            std::mem::take(&mut fields.secret),
+                        );
+                        self.account.manual = false;
+                        self.account.message = None;
+                    }
+                });
+            }
+            if configured
+                && action(
+                    ui,
+                    Action::quiet(Glyph::Back, "Back to sign-in"),
+                    "back-to-login",
+                )
+            {
+                self.account.manual = false;
+                self.account.fields = Fields::default();
+                self.account.message = None;
             }
         });
     }
+
     pub(super) fn confirm_sync(&mut self, ui: &mut Ui, dialog: Dialog) {
         let p = if dialog == Dialog::SyncGoogle {
             Provider::Google
         } else {
             Provider::Github
         };
-        let height = (ui.ctx().content_rect().height() - 162.).clamp(270., 565.);
-        ScrollArea::vertical().id_salt("confirm-sync").max_height(height).show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.label(self.root.display().to_string());
-            ui.label("Merge notes and managed images with this account’s single cloud vault. Deletions sync both ways. Start with an empty folder on a second device.");
-            if ui.button("Sync using saved key").clicked() && self.flush(){
-                self.account.fields=Fields::default();
+        ui.spacing_mut().item_spacing.y = 7.;
+        if self.sync.busy() {
+            self.accounts(ui);
+            return;
+        }
+        if action(ui, Action::quiet(Glyph::Back, "Back to accounts"), "back") {
+            self.account.fields = Fields::default();
+            self.dialog = Some(Dialog::Cloud);
+            return;
+        }
+        let title = format!("Sync with {}", name(p));
+        let known =
+            self.account.schedule.provider() == Some(p) && self.account.schedule.last.is_some();
+        settings_card(ui, &title, None, |ui| {
+            Row::new("This folder")
+                .icon(Glyph::Folder)
+                .line(&self.root.display().to_string())
+                .show(ui);
+            ui.label("Merge notes and managed images. Edits and deletions sync both ways. Start with an empty folder on a second device.");
+            if known
+                && action(
+                    ui,
+                    Action::primary(Glyph::Refresh, "Sync with saved key"),
+                    "saved-sync",
+                )
+                && self.flush()
+            {
+                self.account.fields = Fields::default();
                 self.account.begin(p);
-                self.sync.start(&self.root,p,"sync");
-                self.dialog=Some(Dialog::Cloud);
-                return;
-            }
-            ui.separator();
-            ui.strong("First sync or another device");
-            ui.label("Enter the vault recovery key, or generate one for a new vault. Keep a separate copy. A lost key cannot be reset.");
-            let f=&mut self.account.fields;
-            if ui.button("Generate a new vault key").clicked(){
-                f.key.zeroize();
-                f.key=crate::sync::generate_key();
-                f.creating=true;
-                f.reveal=true;
-                f.recorded=false;
-            }
-            if ui.add(TextEdit::singleline(&mut f.key).password(!f.reveal).hint_text("Recovery key").desired_width(f32::INFINITY)).changed(){
-                f.recorded=false;
-            }
-            ui.horizontal(|ui|{
-                ui.checkbox(&mut f.reveal,"Show key");
-                if f.reveal && !f.key.is_empty() && ui.button("Copy key").clicked(){
-                    ui.ctx().copy_text(f.key.clone());
-                }
-            });
-            if f.creating {ui.checkbox(&mut f.recorded,"I saved this key outside the vault.");}
-            ui.small("This will also upgrade an older unencrypted vault. Earlier provider revisions can still contain readable notes. Upgrade all devices before continuing.");
-            let ready=!f.key.trim().is_empty() && (!f.creating || f.recorded);
-            if ui.add_enabled(ready,egui::Button::new("Unlock and sync")).clicked() && self.flush(){
-                self.account.begin(p);
-                self.sync.unlock(&self.root,p,self.account.fields.key.trim());
-                self.account.fields=Fields::default();
-                self.dialog=Some(Dialog::Cloud);
+                self.sync.start(&self.root, p, "sync");
+                self.dialog = Some(Dialog::Cloud);
             }
         });
+        if self.sync.busy() {
+            return;
+        }
+        let mut mode = if self.account.fields.creating {
+            KeyMode::New
+        } else {
+            KeyMode::Existing
+        };
+        settings_card(
+            ui,
+            "Recovery key",
+            Some("The key unlocks your cloud copy. NoteWiz cannot reset a lost key."),
+            |ui| {
+                let f = &mut self.account.fields;
+                if wiz_ui::tabs(
+                    ui,
+                    "Recovery method",
+                    &mut mode,
+                    &[
+                        (KeyMode::Existing, Glyph::Unlock, "Use existing key"),
+                        (KeyMode::New, Glyph::Create, "New vault"),
+                    ],
+                )
+                .changed()
+                {
+                    *f = Fields::default();
+                    f.creating = mode == KeyMode::New;
+                }
+                if f.creating && f.key.is_empty() {
+                    ui.label("Generate a key only if this account has no encrypted vault yet.");
+                    if action(
+                        ui,
+                        Action::primary(Glyph::Lock, "Generate recovery key"),
+                        "generate",
+                    ) {
+                        f.key = crate::sync::generate_key();
+                        f.reveal = true;
+                        f.recorded = false;
+                    }
+                }
+                if !f.creating || !f.key.is_empty() {
+                    ui.label(if f.creating {
+                        "Save this key outside the vault"
+                    } else {
+                        "Paste the key saved on your first device"
+                    });
+                    let changed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut f.key)
+                                .interactive(!f.creating)
+                                .password(!f.reveal)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(10, 7)),
+                        )
+                        .changed();
+                    if changed {
+                        f.recorded = false;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut f.reveal, "Show key");
+                        if f.reveal
+                            && !f.key.is_empty()
+                            && action(ui, Action::secondary(Glyph::Copy, "Copy key"), "copy-key")
+                        {
+                            ui.ctx().copy_text(f.key.clone());
+                            f.copied = true;
+                        }
+                        if f.copied {
+                            muted(ui, "Copied to clipboard");
+                        }
+                    });
+                    if f.creating {
+                        ui.checkbox(&mut f.recorded, "I saved this key outside the vault.");
+                    }
+                    let ready = valid_key(&f.key) && (!f.creating || f.recorded);
+                    if !f.creating && !f.key.is_empty() && !valid_key(&f.key) {
+                        muted(
+                            ui,
+                            "Paste the entire 44-character key, including the final = sign.",
+                        );
+                    }
+                    muted(
+                        ui,
+                        "Sync upgrades older vaults. Earlier provider revisions can still contain readable notes.",
+                    );
+                    let requested = ui
+                        .add_enabled(ready, Action::primary(Glyph::Unlock, "Unlock and sync"))
+                        .clicked();
+                    if requested && self.flush() {
+                        self.account.begin(p);
+                        self.sync
+                            .unlock(&self.root, p, self.account.fields.key.trim());
+                        self.account.fields = Fields::default();
+                        self.dialog = Some(Dialog::Cloud);
+                    }
+                }
+            },
+        );
     }
+}
+fn valid_key(key: &str) -> bool {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut buffer = zeroize::Zeroizing::new([0u8; 32]);
+    let key = key.trim();
+    key.len() == 44 && STANDARD.decode_slice(key, &mut *buffer).ok() == Some(32)
 }
 
 fn desktop_client(file: &Path) -> anyhow::Result<(String, String)> {
@@ -380,6 +931,107 @@ fn desktop_client(file: &Path) -> anyhow::Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sync_frame(ctx: &egui::Context, desk: &mut Desk, events: Vec<egui::Event>) {
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(420., 970.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                match desk.dialog.unwrap() {
+                    Dialog::Cloud => desk.accounts(ui),
+                    dialog @ (Dialog::SyncGoogle | Dialog::SyncGithub) => {
+                        desk.confirm_sync(ui, dialog)
+                    }
+                    _ => panic!("Unexpected destination"),
+                }
+                assert!(
+                    ui.min_rect().width() <= 421.,
+                    "Settings content is wider than its page"
+                );
+            },
+        );
+    }
+
+    fn click(ctx: &egui::Context, desk: &mut Desk, id: &str) {
+        sync_frame(ctx, desk, vec![]);
+        let point = ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new(id)))
+            .unwrap_or_else(|| panic!("Missing {id}"))
+            .center();
+        sync_frame(ctx, desk, vec![egui::Event::PointerMoved(point)]);
+        for pressed in [true, false] {
+            sync_frame(
+                ctx,
+                desk,
+                vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+    }
+    #[test]
+    fn disconnected_setup_and_saved_login_take_distinct_paths() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let ctx = egui::Context::default();
+        let mut desk = Desk::new(temp.path().to_path_buf());
+        desk.dialog = Some(Dialog::Cloud);
+        click(&ctx, &mut desk, "manual");
+        assert!(desk.account.manual);
+        assert!(
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("sign-out")))
+                .is_none()
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("setup-sync")))
+                .is_none()
+        );
+        click(&ctx, &mut desk, "manual");
+        assert!(!desk.account.manual);
+        desk.account.connection.state = Some(Ok(LocalState {
+            signed_in: true,
+            browser_ready: true,
+        }));
+        click(&ctx, &mut desk, "setup-sync");
+        assert!(desk.dialog == Some(Dialog::SyncGoogle));
+        desk.account.fields.key = "partial".into();
+        click(&ctx, &mut desk, "back");
+        assert!(desk.dialog == Some(Dialog::Cloud));
+        assert!(desk.account.fields.key.is_empty() && !desk.sync.busy());
+        Ok(())
+    }
+    #[test]
+    fn github_setup_and_recovery_key_prerequisites() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let ctx = egui::Context::default();
+        let mut desk = Desk::new(temp.path().to_path_buf());
+        desk.dialog = Some(Dialog::Cloud);
+        desk.account.selected = Provider::Github;
+        sync_frame(&ctx, &mut desk, vec![]);
+        desk.account.method = Method::Browser;
+        desk.account.connection.state = Some(Ok(LocalState {
+            signed_in: false,
+            browser_ready: true,
+        }));
+        click(&ctx, &mut desk, "edit-client");
+        assert!(desk.account.manual);
+        click(&ctx, &mut desk, "back-to-login");
+        assert!(!desk.account.manual && !desk.sync.busy());
+        desk.dialog = Some(Dialog::SyncGithub);
+        desk.account.fields.creating = true;
+        click(&ctx, &mut desk, "generate");
+        assert!(valid_key(&desk.account.fields.key));
+        assert!(!desk.account.fields.recorded && !desk.sync.busy());
+        assert!(!valid_key("invalid"));
+        Ok(())
+    }
     #[test]
     fn import_accepts_only_desktop_client_files() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

@@ -57,6 +57,47 @@ pub fn account(p: Provider) -> Result<String> {
     Ok(session(p)?.account)
 }
 
+/// Read local state only. The settings page calls this on a worker because a
+/// locked credential store may prompt the user or take a while to respond.
+pub(crate) fn connection(p: Provider) -> Result<(bool, bool)> {
+    let connected = match entry(p)?.get_password() {
+        Ok(raw) => {
+            let raw = zeroize::Zeroizing::new(raw);
+            let session: Session =
+                serde_json::from_str(&raw).context("Saved sign-in is damaged. Sign in again.")?;
+            !session.token.is_empty() && !session.account.is_empty()
+        }
+        Err(keyring::Error::NoEntry) => false,
+        Err(error) => return Err(error.into()),
+    };
+    let configured = match p {
+        Provider::Google => setting(
+            "NOTEWIZ_GOOGLE_CLIENT_ID",
+            option_env!("NOTEWIZ_GOOGLE_CLIENT_ID"),
+        )
+        .and_then(|id| {
+            setting(
+                "NOTEWIZ_GOOGLE_CLIENT_SECRET",
+                option_env!("NOTEWIZ_GOOGLE_CLIENT_SECRET"),
+            )
+            .and_then(|secret| client_fields(p, &id, &secret))
+        }),
+        Provider::Github => setting(
+            "NOTEWIZ_GITHUB_CLIENT_ID",
+            option_env!("NOTEWIZ_GITHUB_CLIENT_ID"),
+        )
+        .and_then(|id| client_fields(p, &id, "")),
+    };
+    if let Err(e) = &configured
+        && (e.is::<std::io::Error>() || e.is::<keyring::Error>() || e.is::<serde_json::Error>())
+    {
+        return Err(anyhow::anyhow!(
+            "Check your credential store and NoteWiz sign-in settings. {e}"
+        ));
+    }
+    Ok((connected, configured.is_ok()))
+}
+
 pub fn login(p: Provider, status: impl Fn(String)) -> Result<()> {
     let client = client()?;
     let auth = match p {
