@@ -1,5 +1,5 @@
 use super::blocks::{Cipher, File};
-use super::{Provider, cloud};
+use super::{Provider, Setup, cloud};
 use crate::vault;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -146,11 +146,48 @@ fn validate(notes: &Notes) -> Result<()> {
     for id in notes.keys() {
         vault::validate_id(id)?;
         ensure!(
-            names.insert(id.to_lowercase()),
+            names.insert(format!("{}.md", id.to_lowercase())),
             "Case-insensitive name collision in vault"
         );
     }
+    // Two individually valid vaults can merge into an impossible tree, e.g.
+    // the note Plan.md on one device and a folder Plan.md on another.
+    for path in &names {
+        for (i, _) in path.match_indices('/') {
+            ensure!(
+                !names.contains(&path[..i]),
+                "A note and a folder share the path {}. Rename one before syncing.",
+                &path[..i]
+            );
+        }
+    }
     Ok(())
+}
+
+// A disconnected or emptied folder can still contain sync metadata. Only
+// propagate a completely empty scan automatically if Trash explains the loss.
+fn check_empty_scan(root: &Path, history_path: &Path, cloud: &Notes, next: &Notes) -> Result<()> {
+    let mut missing: BTreeSet<_> = cloud.keys().filter(|id| !next.contains_key(*id)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let baseline = fs::symlink_metadata(history_path)?.modified()?;
+    for version in vault::versions(root)?.into_iter().filter(|v| v.trashed) {
+        // Moving a note to Trash preserves the file's old modification time.
+        // Each deletion creates a unique directory, even for an edited note.
+        if missing.contains(&version.id)
+            && let Some(parent) = version.path.parent()
+            && fs::symlink_metadata(parent)?.modified()? >= baseline
+        {
+            missing.remove(&version.id);
+            if missing.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    bail!(
+        "Automatic sync paused because this folder is empty. Check the folder before syncing manually to delete cloud notes. To restore, open a new empty folder and use the existing key."
+    )
 }
 
 // The plan stores fingerprints and aliases only. Remote content is fetched after
@@ -256,7 +293,7 @@ pub(super) fn synchronize(
     root: &Path,
     p: Provider,
     remote: &impl Remote,
-    explicit_key: Option<&str>,
+    explicit_key: Option<(&str, Setup)>,
     automatic: bool,
     progress: impl Fn(String),
 ) -> Result<(String, bool)> {
@@ -309,6 +346,23 @@ pub(super) fn synchronize(
         "Cloud vault has been replaced. Open an empty folder to restore."
     );
     let legacy = envelope.version == 1;
+    if let Some((_, setup)) = explicit_key {
+        if setup == Setup::New {
+            ensure!(
+                json.is_none() || legacy,
+                "This account already has an encrypted vault. Choose Use existing key."
+            );
+        } else {
+            ensure!(
+                json.is_some(),
+                "No cloud vault found. Check the account and provider before restoring."
+            );
+            ensure!(
+                !legacy,
+                "This cloud vault is unencrypted. Choose New vault to generate a key and migrate it."
+            );
+        }
+    }
     ensure!(
         !base.encrypted || !legacy,
         "Cloud vault rolled back to an unencrypted snapshot. Restore the encrypted copy."
@@ -319,7 +373,7 @@ pub(super) fn synchronize(
     );
     let label = digest(format!("{p:?}/{account}/{}", envelope.vault));
     let stored;
-    let key = if let Some(key) = explicit_key {
+    let key = if let Some((key, _)) = explicit_key {
         key
     } else {
         stored = Zeroizing::new(remote.key(&label)?);
@@ -367,6 +421,10 @@ pub(super) fn synchronize(
     validate(&cloud_hashes)?;
     let planned = merge(&base.hashes, &local_hashes, &cloud_hashes);
     validate(&planned.hashes)?;
+    let history_path = root.join(".notewiz").join(format!("{p:?}.json"));
+    if automatic && local.is_empty() {
+        check_empty_scan(root, &history_path, &cloud_hashes, &planned.hashes)?;
+    }
     let mut next = Index {
         revision: current.revision,
         conflicts: current.conflicts.clone(),
@@ -479,9 +537,22 @@ pub(super) fn synchronize(
         !incoming.is_empty() || !downloads.is_empty() || local.len() != planned.hashes.len();
     let received = incoming.len() + downloads.len();
     if reload {
+        // A first restore can fail partway through (disk full, external edit).
+        // Bind the folder before publishing any local files, but leave the
+        // baseline empty so a retry still downloads all missing notes.
+        if base.vault.is_empty() {
+            regular(&history_path)?;
+            let pending = History {
+                account: account.clone(),
+                vault: envelope.vault.clone(),
+                revision: next.revision,
+                encrypted: true,
+                ..History::default()
+            };
+            wiz_base::save::replace(&history_path, &serde_json::to_vec(&pending)?)?;
+        }
         apply(root, &local, &incoming, &planned.hashes, &downloads)?;
     }
-    let history_path = root.join(".notewiz").join(format!("{p:?}.json"));
     regular(&history_path)?;
     let bytes = serde_json::to_vec(&History {
         account,

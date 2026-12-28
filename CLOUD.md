@@ -16,6 +16,8 @@ Open **Settings → Accounts & sync**. Choose **Google Drive** or **GitHub**. Yo
 3. Choose **Unlock and sync**. Wait for a successful transfer before connecting another device. **Continue writing** closes settings while the transfer runs.
 4. After the first successful transfer, use **Sync now → Sync with saved key**. Turn on **Automatic sync** to check for changes while the vault is open. Edits and deletions can propagate both ways. Keep a separate backup.
 
+If you choose **Use existing key** and NoteWiz cannot find the vault, check the account and provider. This option never creates a new vault. **New vault** cannot replace an existing encrypted copy. Starting a transfer with another provider turns off automatic sync for the previous one, even if the transfer fails.
+
 **Save the recovery key before leaving setup.** A lost key can permanently prevent access to the encrypted copy. Signing in to the provider alone cannot recover it. The system credential store protects the local login and key. On Linux, unlock a running Secret Service provider.
 
 ## Open the vault on another device
@@ -47,7 +49,7 @@ If you see **Sign in with browser**, select it and authorize NoteWiz. Otherwise,
 
 1. Create a dedicated private `notewiz-vault` repository with a README in your personal account. Install the distributor's GitHub App only on this repository. For a personal registration, [create a GitHub App](https://github.com/settings/apps/new), enable device flow and grant repository **Contents** read and write. Disable webhooks when no webhook receiver is used. Install it only on the vault repository.
 2. Select **Accounts & sync → GitHub → Browser**. If prompted to set up a GitHub App, use **Open GitHub App settings** to find the client ID. Paste the client ID and click **Save on this device**.
-3. Choose **Sign in with browser**. Enter the displayed code at [GitHub's device page](https://github.com/login/device). NoteWiz sends the client ID without requesting the classic `repo` scope. The installation limits the repositories that the app can access. When the user token expires, sign in again. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+3. Choose **Sign in with browser**. Enter the displayed code at [GitHub's device page](https://github.com/login/device). NoteWiz sends the client ID without requesting the classic `repo` scope. The installation limits the repositories that the app can access. NoteWiz renews expiring GitHub App sessions when GitHub supplies a refresh token. If you connected before 0.2.2, sign in again once to enable renewal. If you revoke access, you will need to reconnect. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
 
 ### Existing GitHub CLI users
 
@@ -56,6 +58,8 @@ Open **Accounts & sync → GitHub → CLI** and choose **Connect GitHub CLI** to
 ## Storage, privacy and recovery
 
 Sync encrypts the manifest and individual data blocks on the device with XChaCha20-Poly1305. The recovery key is 32 random bytes displayed as standard padded Base64. The provider can see sizes, activity, object identifiers and account information. Local Markdown files and images remain readable on disk. A legacy plaintext snapshot requires explicit migration using a recovery key. Upgrade all devices first. Git history, Drive revisions and provider backups may still retain older plaintext.
+
+If a previously synced folder unexpectedly contains no notes, automatic sync pauses before removing cloud notes unless recent Trash entries explain the deletions. **Manual sync can still propagate those deletions.** To restore the cloud copy, open a fresh empty folder and choose **Use existing key**.
 
 Only files that changed need new uploads. Changing one note transfers that note again. Managed images are retained across devices even after removing a reference. The manifest can hold up to 4 MiB of JSON and each encoded block can hold up to 800 KiB. Large initial transfers may hit provider rate limits. Retry after the quota resets. Failed or concurrent transfers may leave unreferenced encrypted blocks. The app preserves these blocks, so cloud storage use can grow after edits and deletions.
 

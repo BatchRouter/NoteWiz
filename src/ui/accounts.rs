@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::sync::Setup;
 use std::sync::mpsc;
 use wiz_ui::{Button as Action, Icon as Glyph, Row, settings::settings_card};
 
@@ -9,12 +10,6 @@ enum Method {
     Token,
     Browser,
     Cli,
-}
-#[derive(Clone, Copy, PartialEq, Default)]
-enum KeyMode {
-    #[default]
-    Existing,
-    New,
 }
 #[derive(Clone, Copy)]
 struct LocalState {
@@ -165,6 +160,7 @@ pub(super) struct Accounts {
     method: Method,
     manual: bool,
     message: Option<String>,
+    schedule_error: Option<String>,
 }
 impl Accounts {
     #[cfg(debug_assertions)]
@@ -200,6 +196,7 @@ impl Accounts {
             method: Method::Token,
             manual: false,
             message: None,
+            schedule_error: None,
         }
     }
     pub(super) fn changed(&mut self) {
@@ -234,17 +231,35 @@ impl Accounts {
     }
 }
 impl Desk {
-    fn persist_schedule(&mut self) {
+    fn persist_schedule(&mut self) -> bool {
         if let Err(e) = self.account.schedule.save(self.account.file.as_deref()) {
             self.account.schedule.enabled = false;
-            self.error = Some(format!("Could not save sync preferences. {e}"));
+            self.account.schedule_error = Some(format!(
+                "Could not save sync preferences. Automatic sync is off for this session. Check folder permissions and retry. {e}"
+            ));
+            return false;
         }
+        self.account.schedule_error = None;
+        true
     }
-    fn stop_auto(&mut self) {
-        if self.account.schedule.enabled {
+    fn stop_auto(&mut self) -> bool {
+        if self.account.schedule.enabled || self.account.schedule_error.is_some() {
             self.account.schedule.enabled = false;
-            self.persist_schedule();
+            return self.persist_schedule();
         }
+        true
+    }
+    fn prepare_sync(&mut self, p: Provider) -> bool {
+        if self.sync.busy() || !self.flush() {
+            return false;
+        }
+        // A transfer can fail after applying some files. Disable the previous
+        // destination on disk before any of those files can enter this vault.
+        if self.account.schedule.provider() != Some(p) && !self.stop_auto() {
+            return false;
+        }
+        self.account.begin(p);
+        true
     }
     pub(super) fn tick_accounts(&mut self, ctx: &egui::Context) {
         if !matches!(
@@ -308,6 +323,9 @@ impl Desk {
         if self.sync.busy() {
             return self.sync.status.clone();
         }
+        if let Some(error) = &self.account.schedule_error {
+            return error.clone();
+        }
         if self.account.schedule.enabled {
             if self.account.failures > 0 {
                 return format!("Sync paused · retry scheduled · {}", self.sync.status);
@@ -347,6 +365,7 @@ impl Desk {
             });
             return;
         }
+        self.sync_alerts(ui);
         if wiz_ui::tabs(
             ui,
             "Cloud provider",
@@ -368,6 +387,29 @@ impl Desk {
         let p = self.account.selected;
         self.account.connection.check(ui.ctx(), p);
         ui.add_space(5.);
+        if !self.sync.status.is_empty() {
+            let color = wiz_ui::palette(ui.ctx());
+            ui.colored_label(
+                if self.sync.success {
+                    color.accent
+                } else {
+                    color.danger
+                },
+                &self.sync.status,
+            );
+        }
+        // A locked or missing login must not block a local opt-out.
+        if self.account.schedule.enabled
+            && self.account.schedule.provider() == Some(p)
+            && !matches!(&self.account.connection.state, Some(Ok(info)) if info.signed_in)
+            && action(
+                ui,
+                Action::secondary(Glyph::Power, "Turn off automatic sync"),
+                "stop-auto",
+            )
+        {
+            self.stop_auto();
+        }
         let Some(state) = self.account.connection.state.clone() else {
             settings_card(ui, "Checking saved sign-in", None, |ui| {
                 wiz_ui::working(ui, "Reading account settings");
@@ -390,17 +432,6 @@ impl Desk {
                 return;
             }
         };
-        if !self.sync.status.is_empty() {
-            let color = wiz_ui::palette(ui.ctx());
-            ui.colored_label(
-                if self.sync.success {
-                    color.accent
-                } else {
-                    color.danger
-                },
-                &self.sync.status,
-            );
-        }
         if local.signed_in {
             self.connected(ui, p);
         } else {
@@ -417,6 +448,33 @@ impl Desk {
             )
         {
             self.prompt(Dialog::Conflicts, "");
+        }
+    }
+
+    fn sync_alerts(&mut self, ui: &mut Ui) {
+        let danger = wiz_ui::palette(ui.ctx()).danger;
+        if let Some(error) = &self.account.schedule_error {
+            ui.colored_label(danger, error);
+            if action(
+                ui,
+                Action::secondary(Glyph::Refresh, "Retry saving preferences"),
+                "retry-prefs",
+            ) {
+                self.persist_schedule();
+            }
+        }
+        if self.dirty.is_some()
+            && self.failed_save == self.dirty
+            && let Some(error) = &self.error
+        {
+            ui.colored_label(danger, format!("Could not save the open note. {error}"));
+            if action(
+                ui,
+                Action::quiet(Glyph::Back, "Return to editor"),
+                "return-editor",
+            ) {
+                self.dialog = None;
+            }
         }
     }
 
@@ -773,6 +831,7 @@ impl Desk {
             self.dialog = Some(Dialog::Cloud);
             return;
         }
+        self.sync_alerts(ui);
         let title = format!("Sync with {}", name(p));
         let known =
             self.account.schedule.provider() == Some(p) && self.account.schedule.last.is_some();
@@ -782,16 +841,23 @@ impl Desk {
                 .line(&self.root.display().to_string())
                 .show(ui);
             ui.label("Merge notes and managed images. Edits and deletions sync both ways. Start with an empty folder on a second device.");
+            if self.account.schedule.enabled
+                && let Some(previous) = self.account.schedule.provider().filter(|old| *old != p)
+            {
+                ui.colored_label(wiz_ui::palette(ui.ctx()).danger, format!(
+                    "Starting this transfer turns off automatic sync with {} even if the transfer fails. Use a separate folder to keep your notes apart.",
+                    name(previous)
+                ));
+            }
             if known
                 && action(
                     ui,
                     Action::primary(Glyph::Refresh, "Sync with saved key"),
                     "saved-sync",
                 )
-                && self.flush()
+                && self.prepare_sync(p)
             {
                 self.account.fields = Fields::default();
-                self.account.begin(p);
                 self.sync.start(&self.root, p, "sync");
                 self.dialog = Some(Dialog::Cloud);
             }
@@ -800,9 +866,9 @@ impl Desk {
             return;
         }
         let mut mode = if self.account.fields.creating {
-            KeyMode::New
+            Setup::New
         } else {
-            KeyMode::Existing
+            Setup::Existing
         };
         settings_card(
             ui,
@@ -815,17 +881,17 @@ impl Desk {
                     "Recovery method",
                     &mut mode,
                     &[
-                        (KeyMode::Existing, Glyph::Unlock, "Use existing key"),
-                        (KeyMode::New, Glyph::Create, "New vault"),
+                        (Setup::Existing, Glyph::Unlock, "Use existing key"),
+                        (Setup::New, Glyph::Create, "New vault"),
                     ],
                 )
                 .changed()
                 {
                     *f = Fields::default();
-                    f.creating = mode == KeyMode::New;
+                    f.creating = mode == Setup::New;
                 }
                 if f.creating && f.key.is_empty() {
-                    ui.label("Generate a key only if this account has no encrypted vault yet.");
+                    ui.label("Generate a key to create a cloud vault or upgrade an older unencrypted vault.");
                     if action(
                         ui,
                         Action::primary(Glyph::Lock, "Generate recovery key"),
@@ -853,6 +919,7 @@ impl Desk {
                         .changed();
                     if changed {
                         f.recorded = false;
+                        f.copied = false;
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut f.reveal, "Show key");
@@ -884,10 +951,9 @@ impl Desk {
                     let requested = ui
                         .add_enabled(ready, Action::primary(Glyph::Unlock, "Unlock and sync"))
                         .clicked();
-                    if requested && self.flush() {
-                        self.account.begin(p);
+                    if requested && self.prepare_sync(p) {
                         self.sync
-                            .unlock(&self.root, p, self.account.fields.key.trim());
+                            .unlock(&self.root, p, self.account.fields.key.trim(), mode);
                         self.account.fields = Fields::default();
                         self.dialog = Some(Dialog::Cloud);
                     }
@@ -1050,6 +1116,90 @@ mod tests {
         assert!(desktop_client(&file).is_err());
         Ok(())
     }
+    #[test]
+    fn locked_login_still_allows_turning_off_automatic_sync() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("schedule.json");
+        let mut desk = Desk::new(temp.path().into());
+        desk.account.file = Some(file.clone());
+        desk.account.begin(Provider::Google);
+        desk.account.finish(true);
+        desk.account.schedule.enabled = true;
+        desk.account.connection.state = Some(Err("Locked".into()));
+        desk.dialog = Some(Dialog::Cloud);
+        click(&egui::Context::default(), &mut desk, "stop-auto");
+        let saved: Schedule = serde_json::from_slice(&std::fs::read(file)?)?;
+        assert!(!saved.enabled && !desk.sync.busy());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_switch_cannot_retry_against_the_previous_provider() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("schedule.json");
+        let mut desk = Desk::new(temp.path().into());
+        desk.account.file = Some(file.clone());
+        desk.account.begin(Provider::Google);
+        desk.account.finish(true);
+        desk.account.schedule.enabled = true;
+        assert!(desk.persist_schedule());
+        assert!(desk.prepare_sync(Provider::Github));
+        let saved: Schedule = serde_json::from_slice(&std::fs::read(file)?)?;
+        assert!(!saved.enabled);
+        desk.account.finish(false);
+        assert!(!desk.account.schedule.enabled);
+        desk.account.due = Instant::now();
+        desk.tick_accounts(&egui::Context::default());
+        assert!(!desk.sync.busy());
+        Ok(())
+    }
+
+    #[test]
+    fn provider_switch_waits_for_durable_preference_update() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut desk = Desk::new(temp.path().into());
+        desk.account.begin(Provider::Google);
+        desk.account.finish(true);
+        desk.account.schedule.enabled = true;
+        assert!(desk.account.file.is_none());
+        for _ in 0..2 {
+            assert!(!desk.prepare_sync(Provider::Github));
+            assert!(desk.account.running.is_none());
+            assert!(
+                desk.sync_label()
+                    .contains("Could not save sync preferences")
+            );
+        }
+        desk.account.file = Some(temp.path().join("schedule.json"));
+        assert!(desk.prepare_sync(Provider::Github));
+        assert!(desk.account.schedule_error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_local_save_blocks_sync_and_offers_the_editor() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        vault::save(temp.path(), "Note", "before", None)?;
+        let mut desk = Desk::new(temp.path().into());
+        desk.account.begin(Provider::Google);
+        desk.account.finish(true);
+        desk.dialog = Some(Dialog::SyncGoogle);
+        desk.body = "unsaved".into();
+        desk.dirty = Some(Instant::now());
+        std::fs::write(temp.path().join("Note.md"), "external")?;
+        let ctx = egui::Context::default();
+        click(&ctx, &mut desk, "saved-sync");
+        assert!(desk.account.running.is_none() && !desk.sync.busy());
+        assert_eq!(desk.body, "unsaved");
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("Note.md"))?,
+            "external"
+        );
+        click(&ctx, &mut desk, "return-editor");
+        assert!(desk.dialog.is_none());
+        Ok(())
+    }
+
     #[test]
     fn auto_sync_requires_opt_in_and_backs_off_after_failure() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

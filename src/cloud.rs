@@ -9,7 +9,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::io::Read;
+use std::sync::Mutex;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Provider {
@@ -28,13 +30,20 @@ thread_local! {
     static ACTIVE: RefCell<Option<(Provider, String, String)>> = const { RefCell::new(None) };
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 struct Session {
     account: String,
     token: String,
     #[serde(default)]
     create_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<github::DeviceGrant>,
 }
+
+// Refreshes are single-use. Keep saving a login and signing out independent of
+// the network request, then recheck the saved session before replacing it.
+static SESSION_WRITES: Mutex<()> = Mutex::new(());
+static GITHUB_REFRESH: Mutex<()> = Mutex::new(());
 
 fn entry(p: Provider) -> Result<keyring::Entry> {
     Ok(keyring::Entry::new(
@@ -50,7 +59,43 @@ fn session(p: Provider) -> Result<Session> {
     let saved = entry(p)?
         .get_password()
         .context("Sign in first and unlock your system credential store")?;
-    Ok(serde_json::from_str(&saved)?)
+    Ok(serde_json::from_str(&Zeroizing::new(saved))?)
+}
+
+fn write_session(p: Provider, auth: &Session) -> Result<()> {
+    let saved = Zeroizing::new(serde_json::to_string(auth)?);
+    entry(p)?
+        .set_password(&saved)
+        .context("Could not save your login in the system credential store")
+}
+
+fn save_login(p: Provider, auth: &Session) -> Result<()> {
+    let _guard = SESSION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    write_session(p, auth)
+}
+
+fn transfer_session(p: Provider) -> Result<Session> {
+    let auth = session(p)?;
+    if p != Provider::Github || !github::refresh_due(&auth)? {
+        return Ok(auth);
+    }
+    let _refresh = GITHUB_REFRESH
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("Another sync is renewing your GitHub login. Retry sync."))?;
+    let current = session(p)?;
+    ensure!(
+        current.account == auth.account,
+        "Account changed. Retry sync."
+    );
+    if !github::refresh_due(&current)? {
+        return Ok(current);
+    }
+    let renewed = github::refresh(&client()?, &current)?;
+    // Another process may have signed out or switched credentials during I/O.
+    let _guard = SESSION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    ensure!(session(p)? == current, "Login changed. Retry sync.");
+    write_session(p, &renewed)?;
+    Ok(renewed)
 }
 
 pub fn account(p: Provider) -> Result<String> {
@@ -104,13 +149,11 @@ pub fn login(p: Provider, status: impl Fn(String)) -> Result<()> {
         Provider::Google => google::login(&client, status)?,
         Provider::Github => github::login(&client, status)?,
     };
-    entry(p)?
-        .set_password(&serde_json::to_string(&auth)?)
-        .context("Could not save your login in the system credential store")?;
-    Ok(())
+    save_login(p, &auth)
 }
 
 pub fn logout(p: Provider) -> Result<()> {
+    let _guard = SESSION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     match entry(p)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),
@@ -120,7 +163,7 @@ pub fn logout(p: Provider) -> Result<()> {
 pub fn download(p: Provider) -> Result<(Option<String>, String)> {
     ACTIVE.set(None);
     let client = client()?;
-    let auth = session(p)?;
+    let auth = transfer_session(p)?;
     let (text, version) = retry(|| match p {
         Provider::Google => google::download(&client, &auth),
         Provider::Github => github::download(&client, &auth),
@@ -136,7 +179,7 @@ pub fn upload(p: Provider, json: &str, revision: &str) -> Result<()> {
         "Cloud snapshots can hold up to 4 MiB of JSON"
     );
     let client = client()?;
-    let auth = session(p)?;
+    let auth = transfer_session(p)?;
     let (owner, version): (String, String) = serde_json::from_str(revision)?;
     ensure!(
         auth.account == owner,
@@ -149,7 +192,7 @@ pub fn upload(p: Provider, json: &str, revision: &str) -> Result<()> {
 }
 
 fn object_session(p: Provider) -> Result<Session> {
-    let auth = session(p)?;
+    let auth = transfer_session(p)?;
     ACTIVE.with_borrow(|saved| {
         let (provider, account, _) = saved
             .as_ref()
@@ -259,8 +302,7 @@ pub fn save_client(p: Provider, id: &str, secret: &str) -> Result<()> {
 
 pub fn login_token(token: &str) -> Result<()> {
     let auth = github::token_login(&client()?, token.trim())?;
-    entry(Provider::Github)?.set_password(&serde_json::to_string(&auth)?)?;
-    Ok(())
+    save_login(Provider::Github, &auth)
 }
 
 fn setting(name: &str, built: Option<&str>) -> Result<String> {
@@ -311,7 +353,7 @@ fn client() -> Result<Client> {
         return Ok(client);
     }
     let http = Client::builder()
-        .user_agent("NoteWiz/0.1")
+        .user_agent(concat!("NoteWiz/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(45))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -386,8 +428,7 @@ fn read_bounded(response: Response, limit: usize) -> Result<String> {
 /// Import the active GitHub CLI credential only after explicit user opt-in.
 pub fn login_gh() -> Result<()> {
     let auth = github::cli_login(&client()?)?;
-    entry(Provider::Github)?.set_password(&serde_json::to_string(&auth)?)?;
-    Ok(())
+    save_login(Provider::Github, &auth)
 }
 #[cfg(test)]
 mod tests {
