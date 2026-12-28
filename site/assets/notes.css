@@ -1,0 +1,63 @@
+[data-product="notewiz"] {
+  --bg: #161620;
+  --panel: #20202e;
+  --line: #403c56;
+  --muted: #c3bdd7;
+  --accent: #bba7ff;
+  --font: var(--wiz-font);
+}
+
+.hero-grid {
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  gap: clamp(2rem, 3.8vw, 3.5rem);
+}
+.hero h1 { max-width: 13ch; letter-spacing: -.045em; }
+.hero em { color: var(--accent); font-style: normal; }
+.hero small { display: block; color: var(--muted); margin-top: 1.05rem; }
+.hero .app-preview > a { box-shadow: none; }
+.hero .capture { border-color: color-mix(in srgb, var(--line), var(--accent) 25%); }
+.guide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.8rem;
+  margin: 2rem 0 0;
+}
+.guide dt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem;
+  font-weight: 670;
+  font-size: 1.1rem;
+  letter-spacing: -.025em;
+}
+.guide kbd { color: var(--accent); letter-spacing: 0; }
+.guide dd { margin: .55rem 0 0; color: var(--muted); }
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr);
+  gap: clamp(2rem, 5vw, 5rem);
+}
+.split p { max-width: 54ch; color: var(--muted); }
+.split h3:not(:first-child) { margin-top: 1.65rem; }
+.downloads { display: flex; flex-wrap: wrap; gap: .7rem; }
+.downloads a:first-child { background: var(--accent); color: var(--ink); }
+strong, .split code { color: var(--text); }
+code { font: .9em var(--mono); overflow-wrap: anywhere; }
+.guide code { color: var(--accent); }
+.guide-link { display: inline-block; margin-top: 1rem; font-weight: 650; }
+details { border-top: 1px solid var(--line); padding-block: .9rem; }
+details:first-of-type { margin-top: 1.6rem; }
+summary { cursor: pointer; font-weight: 640; }
+summary::marker { color: var(--accent); }
+summary:hover { color: var(--accent); }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 900px) {
+  .hero-grid, .split { grid-template-columns: minmax(0, 1fr); gap: 1.7rem; }
+  .hero-grid { max-width: 43rem; }
+  .hero h1 { max-width: 16ch; }
+}
+@media (max-width: 720px) {
+  .guide { grid-template-columns: minmax(0, 1fr); gap: 1.4rem; }
+  .guide dd { max-width: 55ch; }
+}

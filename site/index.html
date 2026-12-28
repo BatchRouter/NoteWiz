@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en" data-product="notewiz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#161620">
+  <meta name="color-scheme" content="dark">
+  <title>NoteWiz | A free Markdown notebook for your desktop</title>
+  <meta name="description" content="Write Markdown offline, link notes together and see their connections in a graph. Keep your files on disk or sync encrypted copies through Google Drive or GitHub.">
+  <link rel="canonical" href="https://batchrouter.github.io/NoteWiz/">
+  <link rel="icon" href="assets/notewiz.svg" type="image/svg+xml">
+  <meta property="og:title" content="NoteWiz | A free Markdown notebook for your desktop">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://batchrouter.github.io/NoteWiz/">
+  <meta property="og:image" content="https://batchrouter.github.io/NoteWiz/assets/workspace.png">
+  <meta property="og:image:alt" content="The NoteWiz desktop editor with a folder tree and linked Markdown notes">
+  <!-- wiz:assets -->
+  <!-- /wiz:assets -->
+  <link rel="stylesheet" href="assets/product.css">
+  <link rel="stylesheet" href="assets/notes.css">
+  <link rel="stylesheet" href="assets/demo.css">
+  <script defer src="assets/demo.js"></script>
+</head>
+<body>
+<!-- wiz:header -->
+<!-- /wiz:header -->
+<main id="main" tabindex="-1">
+  <section class="hero" aria-labelledby="headline">
+    <div class="frame hero-grid">
+      <div class="hero-copy">
+        <h1 id="headline">Your notes in <em>Markdown.</em></h1>
+        <p>Link ideas across folders and explore them in a graph. NoteWiz saves each note as a plain text file on your computer.</p>
+        <div class="actions">
+          <a class="button button-primary" href="#install">Get NoteWiz</a>
+          <a href="#sync">How sync works</a>
+        </div>
+        <small>Free and open source. Works offline without an account.</small>
+      </div>
+      <figure class="app-preview" aria-label="Try the NoteWiz editor">
+        <div class="demo" hidden>
+          <div class="tools">
+            <strong><img src="assets/notewiz.svg" width="23" height="23" alt="">NoteWiz</strong>
+            <button type="button" id="new-note">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New note
+            </button>
+            <button type="button" id="today" aria-label="Today" title="Today's note">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v3.5M16 3v3.5M8 14.5h.2"/></svg><span>Today</span>
+            </button>
+            <button type="button" id="graph" aria-label="Graph" title="Graph" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="6" rx="1.5"/><path d="M12 9v4.5M6 16v-2.5h12V16"/><rect x="3" y="16" width="6" height="5" rx="1.5"/><rect x="15" y="16" width="6" height="5" rx="1.5"/></svg><span>Graph</span>
+            </button>
+            <button type="button" id="reset" aria-label="Reset demo" title="Reset demo">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 8.5a8 8 0 1 0 .4 6M19 3.5v5h-5"/></svg><span>Reset</span>
+            </button>
+          </div>
+          <div class="workbench">
+            <div class="explorer">
+              <input type="search" aria-label="Search demo notes" placeholder="Search notes" autocomplete="off">
+              <span>Files</span>
+              <div id="files"></div>
+            </div>
+            <div class="desk">
+              <div class="notebar">
+                <div id="tabs" role="group" aria-label="Open notes"></div>
+                <button type="button" id="edit" aria-pressed="true" aria-label="Edit" title="Edit (Ctrl+E)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4.5 19.5 9 9 19.5H4.5V15ZM12.5 7l4.5 4.5"/></svg><span>Edit</span>
+                </button>
+                <button type="button" id="preview" aria-pressed="false" aria-label="Preview" title="Preview (Ctrl+E)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12 6 7.5 12 5l6 2.5 3.5 4.5-3.5 4.5L12 19l-6-2.5Z"/><circle cx="12" cy="12" r="3"/></svg><span>Preview</span>
+                </button>
+              </div>
+              <textarea aria-label="Markdown note" autocapitalize="sentences" autocomplete="off" spellcheck="false" maxlength="16000" placeholder="Start writing in Markdown…"></textarea>
+              <div id="reading" role="region" aria-label="Markdown preview" tabindex="0" hidden></div>
+              <div id="map" role="region" aria-label="Note graph" hidden></div>
+            </div>
+          </div>
+          <div class="status">
+            <span>Demo</span>
+            <span id="note-count"></span>
+            <span id="word-count"></span>
+            <span id="chars"></span>
+          </div>
+          <dialog aria-labelledby="confirm-reset">
+            <form method="dialog">
+              <h3 id="confirm-reset">Reset the demo?</h3>
+              <p>This clears your edits and restores the example notes.</p>
+              <div class="actions">
+                <button value="cancel" autofocus>Cancel</button>
+                <button value="reset">Reset demo</button>
+              </div>
+            </form>
+          </dialog>
+        </div>
+        <noscript><img class="capture" src="assets/workspace.png" alt="NoteWiz with a folder tree, Markdown editor, outline and backlinks"></noscript>
+        <figcaption><span>Try typing here. Refreshing clears the demo.</span> <a href="assets/workspace.png">Desktop screenshot ↗</a></figcaption>
+      </figure>
+    </div>
+  </section>
+  <div class="frame">
+    <section class="section" aria-labelledby="write">
+      <h2 id="write">From a daily note to a project</h2>
+      <dl class="guide">
+        <div>
+          <dt>Start with today <kbd>Ctrl+D</kbd></dt>
+          <dd>Open today’s note and jot down an idea. Add a tag like <code>#garden</code> to find it again.</dd>
+        </div>
+        <div>
+          <dt>Link the project <kbd>Ctrl+E</kbd></dt>
+          <dd>Type <code>[[Garden]]</code> and switch to reading view. Follow the link to open or create the Garden note.</dd>
+        </div>
+        <div>
+          <dt>See the connections <kbd>Ctrl+G</kbd></dt>
+          <dd>Explore the graph or open a note’s backlinks to see where you mentioned it.</dd>
+        </div>
+      </dl>
+    </section>
+    <section class="section split" id="install" aria-labelledby="install-title">
+      <div>
+        <h2 id="install-title">Get NoteWiz</h2>
+        <p>Open a folder of existing Markdown files or start with the example notes. Changes save as you type.</p>
+      </div>
+      <div>
+        <!-- packages -->
+        <h3>Build from source</h3>
+        <p>In the NoteWiz checkout, use the latest stable Rust toolchain and your system’s native build tools.</p>
+        <pre data-wiz-copy><code>cargo build --release --locked</code></pre>
+        <p>Open <code>target/release/notewiz.exe</code> on Windows or <code>target/release/notewiz</code> on Linux and macOS.</p>
+      </div>
+    </section>
+    <section class="section split" id="sync" aria-labelledby="sync-title">
+      <div>
+        <h2 id="sync-title">Choose where to sync</h2>
+        <p>Local notes work without signing in. To use a second computer, open <strong>Accounts &amp; sync</strong> and choose one provider for your folder.</p>
+        <a class="guide-link" href="https://github.com/BatchRouter/NoteWiz/blob/main/CLOUD.md">Account setup guide ↗</a>
+      </div>
+      <div>
+        <h3>Google Drive or GitHub</h3>
+        <p>NoteWiz sends notes directly to Google Drive’s hidden app folder or a private GitHub repository. Browser sign-in requires a registered app. You can also use a GitHub token limited to your notes repository.</p>
+        <h3>Keep your recovery key</h3>
+        <p>Save the recovery key outside your vault. On another computer, open an empty folder and use the same key. Sync manually or turn on automatic sync after the first transfer.</p>
+        <details>
+          <summary>Who can read my notes?</summary>
+          <p>The desktop app encrypts notes and managed images before upload. Local files stay readable. If you synced with an earlier version, provider history may still contain readable copies.</p>
+        </details>
+        <details>
+          <summary>What happens if I edit on two devices?</summary>
+          <p>When both copies change, NoteWiz keeps the local edit and puts the other version in the Conflicts folder. Compare both versions with Review sync conflicts in the command palette. Deletions sync too. Keep a separate backup.</p>
+        </details>
+        <details>
+          <summary>Where can I recover an older version?</summary>
+          <p>Press <kbd>Ctrl+P</kbd> and choose Recover notes &amp; history. Preview a previous version or a deleted note and restore it under a new name. History and trash stay on this device.</p>
+        </details>
+      </div>
+    </section>
+  </div>
+</main>
+<!-- wiz:footer -->
+<!-- /wiz:footer -->
+</body>
+</html>

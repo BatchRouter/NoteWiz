@@ -1,0 +1,14 @@
+name = "NoteWiz"
+id = "com.batchrouter.NoteWiz"
+publisher = "BatchRouter <hello@batchrouter.com>"
+publisher-url = "https://batchrouter.com"
+summary = "Write and connect local Markdown notes"
+description = "Explore backlinks, tags, daily notes and a graph of your vault.\nOptionally sync through your own Google Drive or GitHub account."
+git-libraries = ["BatchRouter/CoreWiz", "BatchRouter/DesignWiz"]
+website = ["site"]
+
+[linux]
+categories = "Office;TextEditor;"
+
+[windows]
+id = "D1254AF8-47FA-4C8E-B35B-11BF8E932903"
