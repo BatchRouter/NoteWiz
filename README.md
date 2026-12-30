@@ -78,6 +78,8 @@ Local writing is free and works without an account. For sync, follow the [accoun
 
 On the first computer, choose **Settings → Accounts & sync**. Save your recovery key outside the vault before uploading. On the second computer, use an empty folder, the same provider account and the original key. **Keep a separate backup.** Deletions sync both ways, and signing in cannot recover a lost key.
 
+If files unexpectedly disappear, open **Settings → Accounts & sync** to [review cloud removals](CLOUD.md#review-cloud-removals). Check the folder and your backup before approving any removal.
+
 ![NoteWiz Accounts & sync page with Google Drive and GitHub options](docs/screenshots/sync.png)
 
 ## Research and benchmarks

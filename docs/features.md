@@ -117,6 +117,8 @@ Start with one provider account for your folder. Google Drive uses a hidden app 
 3. On another computer, open an empty folder and connect the same provider account. Select **Use existing key** and enter the key you saved on the first computer. Choose **Unlock and sync**.
 4. After the first transfer, use **Sync now** when switching devices or turn on **Automatic sync** while the vault is open.
 
+If a folder or even one note goes missing outside NoteWiz, **Review cloud removals** can appear. Check every listed path and reconnect the drive. **Keep cloud notes** cancels the transfer and turns off automatic sync. Confirm deletion only for intentional removals after checking a separate backup. [Recovery and removal review](../CLOUD.md#review-cloud-removals).
+
 Each provider account holds one cloud vault. Automatic sync checks once a minute while the vault is open and retries failed transfers. Use the same Google OAuth project on each device. The desktop app encrypts the cloud copy before uploading it. Local files stay readable, and older provider revisions may retain readable copies from earlier versions. Keep a separate backup and save your recovery key securely. NoteWiz cannot reset that key.
 
 ### Resolve a conflict

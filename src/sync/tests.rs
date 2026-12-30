@@ -65,13 +65,20 @@ impl Remote for Memory {
 }
 impl Memory {
     fn create(&self, root: &Path, key: &str) -> Result<(String, bool)> {
-        synchronize(root, P, self, Some((key, Setup::New)), false, |_| {})
+        synchronize(root, P, self, Some((key, Setup::New)), Mode::Manual, |_| {})
     }
     fn link(&self, root: &Path, key: &str) -> Result<(String, bool)> {
-        synchronize(root, P, self, Some((key, Setup::Existing)), false, |_| {})
+        synchronize(
+            root,
+            P,
+            self,
+            Some((key, Setup::Existing)),
+            Mode::Manual,
+            |_| {},
+        )
     }
     fn auto(&self, root: &Path) -> Result<(String, bool)> {
-        synchronize(root, P, self, None, true, |_| {})
+        synchronize(root, P, self, None, Mode::Automatic, |_| {})
     }
 }
 
@@ -283,7 +290,7 @@ fn plaintext_migration_is_explicit_and_never_downgrades() -> Result<()> {
     let remote = Memory::default();
     let payload = r#"{"version":1,"vault":"old","notes":{"Existing":"legacy secret"}}"#;
     remote.root.replace(Some(payload.into()));
-    assert!(synchronize(root, P, &remote, None, false, |_| {}).is_err());
+    assert!(synchronize(root, P, &remote, None, Mode::Manual, |_| {}).is_err());
     assert!(vault::scan(root)?.is_empty());
     let key = generate_key();
     assert!(remote.link(root, &key).is_err());
@@ -364,5 +371,209 @@ fn edits_during_download_and_rolled_back_snapshots_cannot_replace_newer_notes() 
     remote.root.replace(older);
     assert!(remote.auto(b).is_err());
     assert_eq!(vault::scan(b)?.len(), 2);
+    Ok(())
+}
+
+fn paused(result: Result<(String, bool)>) -> Result<RemovalReview> {
+    result
+        .expect_err("an ordinary sync must never approve removals")
+        .downcast::<RemovalReview>()
+}
+
+#[test]
+fn partial_or_empty_scans_pause_every_entry_point_without_publishing() -> Result<()> {
+    for partial in [true, false] {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path();
+        let cloud = Memory::default();
+        let key = generate_key();
+        vault::save(root, "Team/Plan", "secret", None)?;
+        vault::save(root, "Team/Ideas", "cloud", None)?;
+        vault::save(root, "Remaining", "kept", None)?;
+        cloud.create(root, &key)?;
+        let history = root.join(".notewiz").join(format!("{P:?}.json"));
+        let baseline = std::fs::read(&history)?;
+        let original = cloud.root.borrow().clone();
+        let writes = cloud.puts.get();
+        std::fs::rename(root.join("Team"), scratch.path().join(".offline"))?;
+        if !partial {
+            std::fs::remove_file(root.join("Remaining.md"))?;
+        }
+        let auto = paused(cloud.auto(root))?;
+        let saved = paused(synchronize(root, P, &cloud, None, Mode::Manual, |_| {}))?;
+        let unlock = paused(cloud.link(root, &key))?;
+        assert_eq!(auto, saved);
+        assert_eq!(auto, unlock);
+        let mut expected = vec!["Team/Ideas", "Team/Plan"];
+        if !partial {
+            expected.insert(0, "Remaining");
+        }
+        assert_eq!(auto.unexplained, expected.len());
+        assert_eq!(auto.notes, expected);
+        assert_eq!(cloud.root.borrow().as_ref(), original.as_ref());
+        assert_eq!(cloud.version.get(), 1);
+        assert_eq!(cloud.puts.get(), writes);
+        assert_eq!(cloud.gets.get(), 0);
+        assert_eq!(std::fs::read(&history)?, baseline);
+        assert!(!format!("{auto:?}").contains("Team/Plan"));
+        let restored = tempfile::tempdir()?;
+        assert!(cloud.link(restored.path(), &key)?.1);
+        assert_eq!(vault::scan(restored.path())?.len(), 3);
+        // Reconnecting a mount and retrying clears the warning without a delete.
+        std::fs::rename(root.join(".offline"), root.join("Team"))?;
+        if !partial {
+            vault::save(root, "Remaining", "kept", None)?;
+        }
+        assert!(!cloud.auto(root)?.1);
+        assert_eq!(cloud.version.get(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn approval_is_scoped_to_the_snapshot_and_exact_deletion_list() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = source.path();
+    let cloud = Memory::default();
+    let key = generate_key();
+    for note in ["A", "B", "C", "D"] {
+        vault::save(root, note, note, None)?;
+    }
+    cloud.create(root, &key)?;
+    let backup = tempfile::tempdir()?;
+    cloud.link(backup.path(), &key)?;
+    vault::trash(root, "A", "A")?;
+    std::fs::remove_file(root.join("B.md"))?;
+    let review = paused(cloud.auto(root))?;
+    assert_eq!(review.notes, ["A", "B"]);
+    assert_eq!(review.unexplained, 1);
+    let approve =
+        |plan: &RemovalReview| synchronize(root, P, &cloud, None, Mode::Approved(plan), |_| {});
+    std::fs::remove_file(root.join("C.md"))?;
+    let expanded = paused(approve(&review))?;
+    assert_eq!(expanded.notes, ["A", "B", "C"]);
+    assert_eq!(cloud.version.get(), 1);
+    // A replacement local file invalidates an otherwise identical deletion set.
+    vault::save(root, "D", "changed", Some("D"))?;
+    let edited = paused(approve(&expanded))?;
+    assert_ne!(edited, expanded);
+    assert_eq!(cloud.puts.get(), 4);
+    // Another device uploads a new revision. Approval expires, even if the
+    // displayed missing filenames are identical.
+    vault::save(backup.path(), "New", "new", None)?;
+    cloud.auto(backup.path())?;
+    let current = paused(approve(&edited))?;
+    assert_ne!(current, edited);
+    assert_eq!(cloud.version.get(), 2);
+    approve(&current)?;
+    assert_eq!(cloud.version.get(), 3);
+    assert_eq!(std::fs::read_to_string(root.join("New.md"))?, "new");
+    cloud.auto(backup.path())?;
+    assert_eq!(
+        std::fs::read_to_string(backup.path().join("D.md"))?,
+        "changed"
+    );
+    assert_eq!(vault::scan(backup.path())?.len(), 2);
+    assert!(approve(&current).is_err());
+    assert_eq!(cloud.version.get(), 3);
+    Ok(())
+}
+
+#[test]
+fn confirmation_never_survives_a_restored_note_or_different_host() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cloud = Memory::default();
+    let key = generate_key();
+    vault::save(root.path(), "A", "original", None)?;
+    cloud.create(root.path(), &key)?;
+    std::fs::remove_file(root.path().join("A.md"))?;
+    let review = paused(cloud.auto(root.path()))?;
+    cloud.revoked.set(true);
+    assert!(
+        synchronize(
+            root.path(),
+            P,
+            &cloud,
+            None,
+            Mode::Approved(&review),
+            |_| {}
+        )
+        .is_err()
+    );
+    cloud.revoked.set(false);
+    vault::save(root.path(), "A", "original", None)?;
+    assert!(
+        synchronize(
+            root.path(),
+            P,
+            &cloud,
+            None,
+            Mode::Approved(&review),
+            |_| {}
+        )
+        .is_err()
+    );
+    assert_eq!(cloud.version.get(), 1);
+    assert!(!cloud.auto(root.path())?.1);
+    Ok(())
+}
+
+#[test]
+fn local_restoration_while_downloading_stops_manifest_publication() -> Result<()> {
+    let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (a, b) = (a.path(), b.path());
+    let cloud = Memory::default();
+    let key = generate_key();
+    vault::save(a, "A", "baseline", None)?;
+    cloud.create(a, &key)?;
+    cloud.link(b, &key)?;
+    std::fs::remove_file(a.join("A.md"))?;
+    vault::save(b, "New", "new", None)?;
+    cloud.auto(b)?;
+    let review = paused(cloud.auto(a))?;
+    cloud.edit_on_fetch.replace(Some(a.join("A.md")));
+    assert!(synchronize(a, P, &cloud, None, Mode::Approved(&review), |_| {}).is_err());
+    assert_eq!(cloud.version.get(), 2);
+    assert!(!a.join("New.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(a.join("A.md"))?,
+        "edit while downloading"
+    );
+    Ok(())
+}
+
+pub(crate) fn sample_review(root: &Path) -> Result<RemovalReview> {
+    let cloud = Memory::default();
+    let key = generate_key();
+    vault::save(root, "Field work/Review", "body", None)?;
+    cloud.create(root, &key)?;
+    std::fs::remove_file(root.join("Field work/Review.md"))?;
+    paused(cloud.auto(root))
+}
+
+#[test]
+fn sync_worker_holds_review_in_memory_until_explicit_consent() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = source.path();
+    let mut sync = Sync::default();
+    let review = sample_review(root)?;
+    sync.run(P, move |_| Err(review.into()));
+    let start = std::time::Instant::now();
+    while !sync.poll() {
+        ensure!(
+            start.elapsed() < std::time::Duration::from_secs(8),
+            "No worker reply"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(sync.review.is_some() && !sync.success && !sync.reload && !sync.reviewed);
+    assert!(!sync.status.contains("Field work"));
+    sync.confirm_removals(root, P);
+    assert!(!sync.busy() && sync.review.is_some());
+    sync.reviewed = true;
+    sync.confirm_removals(root, Provider::Github);
+    assert!(!sync.busy() && sync.review.is_some());
+    sync.run(P, |_| Ok(("Fixture retry".into(), false)));
+    assert!(sync.review.is_none() && !sync.reviewed);
     Ok(())
 }
