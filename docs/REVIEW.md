@@ -45,7 +45,7 @@ The script uses the local DesignWiz checkout for Cargo. It checks formatting, te
 
 Use only the in-memory provider in the test suite. Sync three synthetic files, move a two-note subfolder out of the scan, and retry with automatic, saved-key and recovery-key modes. Each path must stop before any cloud writes. Compare the cloud manifest, block counts and local baseline. Restore the subfolder, then verify the next scan keeps all notes. Repeat with an empty scan and with a mixed Trash and unexplained loss. Check the file list and disabled confirmation on the 420-point Accounts page. Alter the file set or cloud revision between review and approval and expect a new review. A note restored during transfer must stop publication.
 
-Trash a synced note, restore it under its original name and sync again with no content changes. Then move its parent folder out of view. Confirm the next sync pauses for review and leaves the remote revision unchanged. This catches stale Trash evidence surviving an unchanged sync.
+Trash a synced note, restore it under its original name and sync again with no content changes. Then move its parent folder out of view. Confirm the next sync pauses for review and leaves the remote revision unchanged. Give the Trash directory and sync history identical timestamps to simulate a coarse file system. Expect the same pause. A deliberate deletion with a newer Trash entry should still sync automatically.
 
 ## BuildWiz formats
 

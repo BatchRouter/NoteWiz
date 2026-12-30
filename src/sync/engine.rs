@@ -209,10 +209,11 @@ fn needs_review(root: &Path, history_path: &Path, removed: &[String]) -> Result<
     let baseline = fs::symlink_metadata(history_path)?.modified()?;
     for version in vault::versions(root)?.into_iter().filter(|v| v.trashed) {
         // The note keeps its old modification time. The Trash directory is
-        // unique to this deletion. Ignore Trash from before the last merge.
+        // unique to this deletion. Equal timestamps cannot prove which came
+        // first on a coarse filesystem, so require review in that case.
         if missing.contains(&version.id)
             && let Some(parent) = version.path.parent()
-            && fs::symlink_metadata(parent)?.modified()? >= baseline
+            && fs::symlink_metadata(parent)?.modified()? > baseline
         {
             missing.remove(&version.id);
             if missing.is_empty() {
