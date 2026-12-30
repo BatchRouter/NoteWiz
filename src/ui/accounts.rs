@@ -266,6 +266,7 @@ impl Desk {
             self.dialog,
             Some(Dialog::Cloud | Dialog::SyncGoogle | Dialog::SyncGithub)
         ) {
+            self.sync.reviewed = false;
             self.account.fields = Fields::default();
             self.account.connection = Connection::default();
             self.account.message = None;
@@ -303,7 +304,7 @@ impl Desk {
                 self.load(self.root.clone());
             }
         }
-        if !self.account.schedule.enabled || self.sync.busy() {
+        if !self.account.schedule.enabled || self.sync.busy() || self.sync.review.is_some() {
             return;
         }
         let Some(p) = self.account.schedule.provider() else {
@@ -320,7 +321,7 @@ impl Desk {
         }
     }
     pub(super) fn sync_label(&self) -> String {
-        if self.sync.busy() {
+        if self.sync.busy() || self.sync.review.is_some() {
             return self.sync.status.clone();
         }
         if let Some(error) = &self.account.schedule_error {
@@ -349,7 +350,81 @@ impl Desk {
             self.sync.status.clone()
         }
     }
+    fn removal_review(&mut self, ui: &mut Ui) {
+        let Some(plan) = &self.sync.review else {
+            return;
+        };
+        let p = plan.provider;
+        let mut approve = false;
+        let mut cancel = false;
+        settings_card(
+            ui,
+            "Review cloud removals",
+            Some("Sync paused before publishing changes."),
+            |ui| {
+                ui.label(format!("{} · {}", name(p), self.root.display()));
+                let count = plan.notes.len();
+                ui.colored_label(
+                    wiz_ui::palette(ui.ctx()).danger,
+                    format!(
+                        "{count} cloud notes would be deleted. {} have no recent match in Trash.",
+                        plan.unexplained
+                    ),
+                );
+                ui.label("A disconnected folder can look like a deletion. Check the drive, subfolders and backup first. Other devices can lose these notes on their next sync.");
+                egui::ScrollArea::vertical()
+                    .id_salt("cloud-removals")
+                    .max_height(155.)
+                    .show(ui, |ui| {
+                        for title in &plan.notes {
+                            // Render untrusted titles as plain text with controls escaped.
+                            ui.add(egui::Label::new(format!("{}.md", title.escape_debug())).wrap());
+                        }
+                    });
+                ui.label(
+                    "To recover cloud notes, open a fresh empty folder and use the existing key.",
+                );
+                wiz_ui::checkbox(
+                    ui,
+                    &mut self.sync.reviewed,
+                    "I checked this folder and every listed removal.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    cancel = action(
+                        ui,
+                        Action::secondary(Glyph::Back, "Keep cloud notes"),
+                        "keep-cloud",
+                    );
+                    approve = ui
+                        .add_enabled_ui(self.sync.reviewed, |ui| {
+                            action(
+                                ui,
+                                Action::secondary(
+                                    Glyph::Warning,
+                                    "Delete listed cloud notes and sync",
+                                ),
+                                "approve-removals",
+                            )
+                        })
+                        .inner;
+                });
+            },
+        );
+        if cancel {
+            self.sync.review = None;
+            self.sync.reviewed = false;
+            self.sync.status = "Review closed. Check the folder before syncing again.".into();
+            self.stop_auto();
+        } else if approve && self.sync.reviewed && self.prepare_sync(p) {
+            self.sync.confirm_removals(&self.root, p);
+        }
+    }
+
     pub(super) fn accounts(&mut self, ui: &mut Ui) {
+        if self.sync.review.is_some() {
+            self.removal_review(ui);
+            return;
+        }
         ui.spacing_mut().item_spacing.y = 7.;
         if self.sync.busy() {
             settings_card(ui, "Sync activity", None, |ui| {
@@ -538,7 +613,7 @@ impl Desk {
                 if self.account.schedule.enabled {
                     muted(
                         ui,
-                        "Checks every minute. Edits and deletions sync both ways. Failed transfers retry automatically.",
+                        "Checks every minute. Missing notes without a recent Trash entry pause sync for review.",
                     );
                 }
             });
@@ -816,6 +891,11 @@ impl Desk {
     }
 
     pub(super) fn confirm_sync(&mut self, ui: &mut Ui, dialog: Dialog) {
+        if self.sync.review.is_some() {
+            self.dialog = Some(Dialog::Cloud);
+            self.removal_review(ui);
+            return;
+        }
         let p = if dialog == Dialog::SyncGoogle {
             Provider::Google
         } else {
@@ -840,7 +920,7 @@ impl Desk {
                 .icon(Glyph::Folder)
                 .line(&self.root.display().to_string())
                 .show(ui);
-            ui.label("Merge notes and managed images. Edits and deletions sync both ways. Start with an empty folder on a second device.");
+            ui.label("Edits and deletions sync both ways. Check missing notes before confirming cloud removals. Start with an empty folder on a second device.");
             if self.account.schedule.enabled
                 && let Some(previous) = self.account.schedule.provider().filter(|old| *old != p)
             {
@@ -1043,6 +1123,37 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn removal_review_blocks_manual_bypass_and_repeated_background_work() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let ctx = egui::Context::default();
+        let mut desk = Desk::new(root.to_path_buf());
+        desk.account.file = Some(root.join(".schedule-test.json"));
+        desk.sync.review = Some(crate::sync::sample_review(root)?);
+        desk.sync.status = desk.sync.review.as_ref().unwrap().to_string();
+        desk.account.schedule.enabled = true;
+        desk.account.schedule.provider = Some(name(Provider::Google).into());
+        desk.account.schedule.last = Some("previous transfer".into());
+        desk.account.due = Instant::now();
+        desk.tick_accounts(&ctx);
+        assert!(desk.sync_label().contains("Sync paused"));
+        assert!(!desk.sync.busy());
+        desk.dialog = Some(Dialog::SyncGoogle);
+        sync_frame(&ctx, &mut desk, vec![]);
+        assert!(desk.dialog == Some(Dialog::Cloud));
+        assert!(
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("saved-sync")))
+                .is_none()
+        );
+        click(&ctx, &mut desk, "approve-removals");
+        assert!(!desk.sync.busy() && !desk.sync.reviewed && desk.sync.review.is_some());
+        click(&ctx, &mut desk, "keep-cloud");
+        assert!(desk.sync.review.is_none() && !desk.sync.busy());
+        assert!(!desk.account.schedule.enabled);
+        Ok(())
+    }
+
     #[test]
     fn disconnected_setup_and_saved_login_take_distinct_paths() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

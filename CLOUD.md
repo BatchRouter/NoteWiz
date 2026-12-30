@@ -59,7 +59,16 @@ Open **Accounts & sync → GitHub → CLI** and choose **Connect GitHub CLI** to
 
 Sync encrypts the manifest and individual data blocks on the device with XChaCha20-Poly1305. The recovery key is 32 random bytes displayed as standard padded Base64. The provider can see sizes, activity, object identifiers and account information. Local Markdown files and images remain readable on disk. A legacy plaintext snapshot requires explicit migration using a recovery key. Upgrade all devices first. Git history, Drive revisions and provider backups may still retain older plaintext.
 
-If a previously synced folder unexpectedly contains no notes, automatic sync pauses before removing cloud notes unless recent Trash entries explain the deletions. **Manual sync can still propagate those deletions.** To restore the cloud copy, open a fresh empty folder and choose **Use existing key**.
+### Review cloud removals
+
+NoteWiz checks each proposed cloud note deletion, including when part of a folder disappears and other notes are still present. A recent matching deletion in NoteWiz Trash normally syncs as usual. If any proposed removal lacks that evidence, the transfer pauses before publishing changes. Automatic sync, **Sync with saved key** and **Unlock and sync** all use this check.
+
+1. Open **Settings → Accounts & sync**. **Review cloud removals** shows the provider, local folder and every cloud note the merge would delete, including intentional Trash entries in the same transfer.
+2. Check that the drive and every subfolder are available. Choose **Keep cloud notes** to cancel and turn off automatic sync. Reconnect or restore missing files, then sync again. To recover the cloud copy, open a fresh empty folder and choose **Use existing key**. Keep the original folder for comparison.
+3. For deliberate removals, check your backup and the full list, tick the confirmation and choose **Delete listed cloud notes and sync**. Other devices can lose those notes on their next transfer. NoteWiz checks the account, vault, cloud version and local notes again. A changed plan requires a fresh review.
+
+The review is held in memory. Closing the page, retrying or reopening NoteWiz never approves a removal. Confirming a list affects one transfer. Managed images stay in the cloud. Keep a separate backup.
+
 
 Only files that changed need new uploads. Changing one note transfers that note again. Managed images are retained across devices even after removing a reference. The manifest can hold up to 4 MiB of JSON and each encoded block can hold up to 800 KiB. Large initial transfers may hit provider rate limits. Retry after the quota resets. Failed or concurrent transfers may leave unreferenced encrypted blocks. The app preserves these blocks, so cloud storage use can grow after edits and deletions.
 

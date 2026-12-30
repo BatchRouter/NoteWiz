@@ -41,6 +41,10 @@ The script uses the local DesignWiz checkout for Cargo. It checks formatting, te
 | 9. Images | Attach a file or paste an image with Ctrl+Shift+V. Review it in reading view. Limits are 3 MiB per image and 20 MiB per vault. |
 | 10. Large vaults | Run `cargo test --locked --release benchmark_10k -- --ignored --nocapture` for 10,000 synthetic notes. This measures parsing, indexing, link resolution, tag search and a single edit in memory. |
 
+## Cloud removal regression check
+
+Use only the in-memory provider in the test suite. Sync three synthetic files, move a two-note subfolder out of the scan, and retry with automatic, saved-key and recovery-key modes. Each path must stop before any cloud writes. Compare the cloud manifest, block counts and local baseline. Restore the subfolder, then verify the next scan keeps all notes. Repeat with an empty scan and with a mixed Trash and unexplained loss. Check the file list and disabled confirmation on the 420-point Accounts page. Alter the file set or cloud revision between review and approval and expect a new review. A note restored during transfer must stop publication.
+
 ## BuildWiz formats
 
 The workflow uses all six default targets. Windows x64 and ARM64 produce setup executables and ZIPs. Linux x64 and ARM64 produce DEB, RPM, AppImage, zsync and tar.gz. macOS produces Intel and Apple silicon archives and universal DMG and PKG installers. The release step also produces the universal EWZ, install.ps1, install.sh and SHA256SUMS.

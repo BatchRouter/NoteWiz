@@ -2,6 +2,8 @@ mod blocks;
 mod engine;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::sample_review;
 
 use crate::cloud;
 pub use crate::cloud::Provider;
@@ -12,7 +14,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use zeroize::Zeroizing;
 
-pub use engine::original_for_conflict;
+use engine::Mode;
+pub use engine::{RemovalReview, original_for_conflict};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Setup {
@@ -29,6 +32,8 @@ pub struct Sync {
     pub success: bool,
     pub reload: bool,
     pub status: String,
+    pub review: Option<RemovalReview>,
+    pub reviewed: bool,
     rx: Option<Receiver<Event>>,
 }
 
@@ -52,6 +57,8 @@ impl Sync {
         }
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        self.review = None;
+        self.reviewed = false;
         self.success = false;
         self.reload = false;
         self.status = format!("Connecting to {p:?}…");
@@ -89,7 +96,7 @@ impl Sync {
         let key = Zeroizing::new(recovery_key.trim().to_owned());
         let root = root.to_path_buf();
         self.run(p, move |tx| {
-            engine::synchronize(&root, p, &p, Some((&key, setup)), false, |s| {
+            engine::synchronize(&root, p, &p, Some((&key, setup)), Mode::Manual, |s| {
                 let _ = tx.send(Event::Status(s));
             })
         });
@@ -112,11 +119,37 @@ impl Sync {
                     cloud::logout(p).map(|_| format!("Signed out of {p:?} on this device."))
                 }
                 "sync" | "auto" => {
-                    return engine::synchronize(&root, p, &p, None, action == "auto", progress);
+                    let mode = if action == "auto" {
+                        Mode::Automatic
+                    } else {
+                        Mode::Manual
+                    };
+                    return engine::synchronize(&root, p, &p, None, mode, progress);
                 }
                 _ => bail!("Unknown action"),
             }
             .map(|s| (s, false))
+        });
+    }
+
+    pub fn confirm_removals(&mut self, root: &Path, p: Provider) {
+        if self.busy()
+            || !self.reviewed
+            || self
+                .review
+                .as_ref()
+                .is_none_or(|review| review.provider != p)
+        {
+            return;
+        }
+        let Some(review) = self.review.take() else {
+            return;
+        };
+        let root = root.to_path_buf();
+        self.run(p, move |tx| {
+            engine::synchronize(&root, p, &p, None, Mode::Approved(&review), |s| {
+                let _ = tx.send(Event::Status(s));
+            })
         });
     }
 
@@ -128,7 +161,14 @@ impl Sync {
                 Ok(Event::Done(result)) => {
                     self.success = result.is_ok();
                     (self.status, self.reload) =
-                        result.unwrap_or_else(|e| (format!("{e:#}"), true));
+                        result.unwrap_or_else(|e| match e.downcast::<RemovalReview>() {
+                            Ok(review) => {
+                                let status = review.to_string();
+                                self.review = Some(review);
+                                (status, false)
+                            }
+                            Err(e) => (format!("{e:#}"), true),
+                        });
                     self.rx = None;
                     return true;
                 }
