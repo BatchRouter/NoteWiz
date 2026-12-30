@@ -67,6 +67,8 @@ NoteWiz checks each proposed cloud note deletion, including when part of a folde
 2. Check that the drive and every subfolder are available. Choose **Keep cloud notes** to cancel and turn off automatic sync. Reconnect or restore missing files, then sync again. To recover the cloud copy, open a fresh empty folder and choose **Use existing key**. Keep the original folder for comparison.
 3. For deliberate removals, check your backup and the full list, tick the confirmation and choose **Delete listed cloud notes and sync**. Other devices can lose those notes on their next transfer. NoteWiz checks the account, vault, cloud version and local notes again. A changed plan requires a fresh review.
 
+A successful sync also records that a restored note is present, even when its text has not changed. If that note later disappears with a disconnected folder, the earlier Trash entry no longer approves its removal. If the file system reports identical times for Trash and the last sync, NoteWiz asks you to review the removal.
+
 The review is held in memory. Closing the page, retrying or reopening NoteWiz never approves a removal. Confirming a list affects one transfer. Managed images stay in the cloud. Keep a separate backup.
 
 
