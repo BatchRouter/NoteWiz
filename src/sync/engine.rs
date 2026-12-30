@@ -164,30 +164,70 @@ fn validate(notes: &Notes) -> Result<()> {
     Ok(())
 }
 
-// A disconnected or emptied folder can still contain sync metadata. Only
-// propagate a completely empty scan automatically if Trash explains the loss.
-fn check_empty_scan(root: &Path, history_path: &Path, cloud: &Notes, next: &Notes) -> Result<()> {
-    let mut missing: BTreeSet<_> = cloud.keys().filter(|id| !next.contains_key(*id)).collect();
-    if missing.is_empty() {
-        return Ok(());
+/// In-memory only. Approval carries no credentials and authorizes one worker
+/// to repeat the *same* authenticated merge after the user checks the file list.
+#[derive(PartialEq, Eq)]
+pub struct RemovalReview {
+    pub provider: Provider,
+    pub notes: Vec<String>,
+    pub unexplained: usize,
+    root: std::path::PathBuf,
+    snapshot: String,
+}
+
+impl std::fmt::Display for RemovalReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Sync paused. Check for an empty or disconnected folder. Review {} cloud removals in Accounts & sync.",
+            self.notes.len()
+        )
     }
+}
+
+impl std::fmt::Debug for RemovalReview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Note titles and local paths belong only in the review UI.
+        std::fmt::Display::fmt(self, f)
+    }
+}
+impl std::error::Error for RemovalReview {}
+
+pub(super) enum Mode<'a> {
+    Automatic,
+    Manual,
+    Approved(&'a RemovalReview),
+}
+
+// A disconnected subfolder can disappear even when some notes remain. Inspect
+// the actual cloud removals after merging, excluding edits that survived.
+fn needs_review(root: &Path, history_path: &Path, removed: &[String]) -> Result<usize> {
+    if removed.is_empty() {
+        return Ok(0);
+    }
+    let mut missing: BTreeSet<_> = removed.iter().collect();
     let baseline = fs::symlink_metadata(history_path)?.modified()?;
     for version in vault::versions(root)?.into_iter().filter(|v| v.trashed) {
-        // Moving a note to Trash preserves the file's old modification time.
-        // Each deletion creates a unique directory, even for an edited note.
+        // The note keeps its old modification time. The Trash directory is
+        // unique to this deletion. Ignore Trash from before the last merge.
         if missing.contains(&version.id)
             && let Some(parent) = version.path.parent()
             && fs::symlink_metadata(parent)?.modified()? >= baseline
         {
             missing.remove(&version.id);
             if missing.is_empty() {
-                return Ok(());
+                break;
             }
         }
     }
-    bail!(
-        "Automatic sync paused because this folder is empty. Check the folder before syncing manually to delete cloud notes. To restore, open a new empty folder and use the existing key."
-    )
+    Ok(missing.len())
+}
+
+fn scan_notes(root: &Path) -> Result<Notes> {
+    Ok(vault::scan_for_sync(root)?
+        .into_iter()
+        .map(|note| (note.id, note.body))
+        .collect())
 }
 
 // The plan stores fingerprints and aliases only. Remote content is fetched after
@@ -294,7 +334,7 @@ pub(super) fn synchronize(
     p: Provider,
     remote: &impl Remote,
     explicit_key: Option<(&str, Setup)>,
-    automatic: bool,
+    mode: Mode<'_>,
     progress: impl Fn(String),
 ) -> Result<(String, bool)> {
     let _guard = session_lock(root)?;
@@ -307,7 +347,7 @@ pub(super) fn synchronize(
         );
     }
     ensure!(
-        !automatic || previous.as_ref().is_some_and(|h| h.encrypted),
+        !matches!(mode, Mode::Automatic) || previous.as_ref().is_some_and(|h| h.encrypted),
         "Set up encrypted sync for this folder first."
     );
     let (json, rev) = remote.download()?;
@@ -403,12 +443,8 @@ pub(super) fn synchronize(
     }
 
     progress("Checking for changes…".into());
-    let local: Notes = vault::scan_for_sync(root)?
-        .into_iter()
-        .map(|note| (note.id, note.body))
-        .collect();
+    let local = scan_notes(root)?;
     let local_hashes = hashes(&local);
-    let images = vault::scan_attachments(root)?;
     let cloud_hashes = match &envelope.notes {
         Some(notes) => hashes(notes),
         None => current
@@ -422,9 +458,39 @@ pub(super) fn synchronize(
     let planned = merge(&base.hashes, &local_hashes, &cloud_hashes);
     validate(&planned.hashes)?;
     let history_path = root.join(".notewiz").join(format!("{p:?}.json"));
-    if automatic && local.is_empty() {
-        check_empty_scan(root, &history_path, &cloud_hashes, &planned.hashes)?;
+    let removed: Vec<_> = cloud_hashes
+        .keys()
+        .filter(|id| !planned.hashes.contains_key(*id))
+        .cloned()
+        .collect();
+    let publishing_deletions = !removed.is_empty();
+    let unexplained = needs_review(root, &history_path, &removed)?;
+    if unexplained > 0 || matches!(mode, Mode::Approved(_)) {
+        // Bind to the exact provider, account, vault, revision, baseline and
+        // local contents. A changed plan can never inherit a previous approval.
+        let snapshot = digest(serde_json::to_vec(&(
+            &label,
+            &rev,
+            digest(json.as_deref().unwrap_or_default()),
+            &base,
+            &local_hashes,
+            &planned.hashes,
+        ))?);
+        let review = RemovalReview {
+            provider: p,
+            notes: removed,
+            unexplained,
+            root: fs::canonicalize(root)?,
+            snapshot,
+        };
+        if !matches!(mode, Mode::Approved(previous) if previous==&review) {
+            if unexplained > 0 {
+                return Err(review.into());
+            }
+            bail!("The removal list changed. Check this folder and start a fresh sync.");
+        }
     }
+    let images = vault::scan_attachments(root)?;
     let mut next = Index {
         revision: current.revision,
         conflicts: current.conflicts.clone(),
@@ -521,11 +587,19 @@ pub(super) fn synchronize(
             payload.len() <= 4 * 1024 * 1024,
             "Encrypted file index exceeds the provider's 4 MiB metadata limit."
         );
+        // Publish only after every required block exists and has passed validation.
+        if publishing_deletions {
+            // An editor or a returning mount can repopulate files while the
+            // worker transfers data. Recheck before publishing the new index.
+            ensure!(
+                hashes(&scan_notes(root)?) == local_hashes,
+                "The folder changed while syncing. Check it and retry."
+            );
+        }
         ensure!(
             account == digest(remote.account()?),
             "Account changed during sync"
         );
-        // Publish only after every required block exists and has passed validation.
         remote.upload(&payload, &rev)?;
     }
 
