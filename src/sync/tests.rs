@@ -375,9 +375,9 @@ fn edits_during_download_and_rolled_back_snapshots_cannot_replace_newer_notes() 
 }
 
 fn paused(result: Result<(String, bool)>) -> Result<RemovalReview> {
-    Ok(result
+    result
         .expect_err("an ordinary sync must never approve removals")
-        .downcast::<RemovalReview>()?)
+        .downcast::<RemovalReview>()
 }
 
 #[test]
