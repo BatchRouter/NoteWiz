@@ -101,6 +101,21 @@ fn restore_cannot_create_a_vault_and_creation_cannot_replace_one() -> Result<()>
     Ok(())
 }
 
+fn set_history_time(root: &Path, time: std::time::SystemTime) -> Result<()> {
+    let path = root.join(".notewiz").join(format!("{P:?}.json"));
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(time)?;
+    Ok(())
+}
+
+// Simulate a previous sync well before a deliberate delete on any filesystem.
+fn earlier_sync(root: &Path) -> Result<()> {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    set_history_time(root, when)
+}
+
 #[test]
 fn empty_scan_requires_trash_evidence_before_automatic_deletion() -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -110,6 +125,7 @@ fn empty_scan_requires_trash_evidence_before_automatic_deletion() -> Result<()> 
     vault::save(root, "A", "first", None)?;
     vault::save(root, "B", "second", None)?;
     remote.create(root, &key)?;
+    earlier_sync(root)?;
     vault::trash(root, "A", "first")?;
     std::fs::remove_file(root.join("B.md"))?;
     assert!(remote.auto(root).unwrap_err().to_string().contains("empty"));
@@ -209,6 +225,7 @@ fn encrypted_two_device_merge_and_review() -> Result<()> {
             Some(id)
         );
     }
+    earlier_sync(a)?;
     vault::trash(a, id, "local")?;
     remote.auto(a)?;
     remote.auto(b)?;
@@ -336,6 +353,7 @@ fn edit_beats_concurrent_delete_and_unsafe_legacy_names_are_rejected() -> Result
     vault::save(root, "A", "old", None)?;
     remote.create(root, &key)?;
     remote.link(second.path(), &key)?;
+    earlier_sync(root)?;
     vault::trash(root, "A", "old")?;
     vault::save(second.path(), "A", "edited", Some("old"))?;
     remote.auto(root)?;
@@ -378,6 +396,41 @@ fn paused(result: Result<(String, bool)>) -> Result<RemovalReview> {
     result
         .expect_err("an ordinary sync must never approve removals")
         .downcast::<RemovalReview>()
+}
+
+#[test]
+fn a_successful_unchanged_sync_retires_old_trash_evidence() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let cloud = Memory::default();
+    vault::save(root, "Team/Plan", "first", None)?;
+    cloud.create(root, &generate_key())?;
+    vault::trash(root, "Team/Plan", "first")?;
+    let trashed = vault::versions(root)?
+        .into_iter()
+        .find(|v| v.trashed)
+        .unwrap();
+    vault::restore(root, &trashed, "Team/Plan")?;
+
+    let deleted = std::fs::metadata(trashed.path.parent().unwrap())?.modified()?;
+    earlier_sync(root)?;
+    cloud.auto(root)?;
+    assert_eq!(cloud.version.get(), 1);
+    let history = root.join(".notewiz").join(format!("{P:?}.json"));
+    assert!(std::fs::metadata(&history)?.modified()? >= deleted);
+
+    // Reproduce a filesystem where the restore and sync share one tick
+    // with the deletion. The prior Trash entry must not grant permission.
+    set_history_time(root, deleted)?;
+    assert_eq!(std::fs::metadata(history)?.modified()?, deleted);
+    let manifest = cloud.root.borrow().clone();
+    std::fs::rename(root.join("Team"), root.join(".detached"))?;
+    let review = paused(cloud.auto(root))?;
+    assert_eq!(review.notes, ["Team/Plan"]);
+    assert_eq!(review.unexplained, 1);
+    assert_eq!(cloud.version.get(), 1);
+    assert_eq!(*cloud.root.borrow(), manifest);
+    Ok(())
 }
 
 #[test]
@@ -442,6 +495,7 @@ fn approval_is_scoped_to_the_snapshot_and_exact_deletion_list() -> Result<()> {
     cloud.create(root, &key)?;
     let backup = tempfile::tempdir()?;
     cloud.link(backup.path(), &key)?;
+    earlier_sync(root)?;
     vault::trash(root, "A", "A")?;
     std::fs::remove_file(root.join("B.md"))?;
     let review = paused(cloud.auto(root))?;
