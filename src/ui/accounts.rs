@@ -362,7 +362,7 @@ impl Desk {
             "Review cloud removals",
             Some("Sync paused before publishing changes."),
             |ui| {
-                ui.label(format!("{} · {}", name(p), self.root.display()));
+                ui.add(egui::Label::new(format!("{} · {}", name(p), self.root.display())).wrap());
                 let count = plan.notes.len();
                 ui.colored_label(
                     wiz_ui::palette(ui.ctx()).danger,
@@ -371,7 +371,7 @@ impl Desk {
                         plan.unexplained
                     ),
                 );
-                ui.label("A disconnected folder can look like a deletion. Check the drive, subfolders and backup first. Other devices can lose these notes on their next sync.");
+                ui.add(egui::Label::new("A missing folder can look like a deletion. Check the drive and backup first. Other devices may lose these notes on their next sync.").wrap());
                 egui::ScrollArea::vertical()
                     .id_salt("cloud-removals")
                     .max_height(155.)
@@ -387,27 +387,25 @@ impl Desk {
                 wiz_ui::checkbox(
                     ui,
                     &mut self.sync.reviewed,
-                    "I checked this folder and every listed removal.",
+                    "I checked this folder and the full list.",
                 );
-                ui.horizontal_wrapped(|ui| {
-                    cancel = action(
-                        ui,
-                        Action::secondary(Glyph::Back, "Keep cloud notes"),
-                        "keep-cloud",
-                    );
-                    approve = ui
-                        .add_enabled_ui(self.sync.reviewed, |ui| {
-                            action(
-                                ui,
-                                Action::secondary(
-                                    Glyph::Warning,
-                                    "Delete listed cloud notes and sync",
-                                ),
-                                "approve-removals",
-                            )
-                        })
-                        .inner;
-                });
+                cancel = action(
+                    ui,
+                    Action::secondary(Glyph::Back, "Keep cloud notes"),
+                    "keep-cloud",
+                );
+                approve = ui
+                    .scope(|ui| {
+                        if !self.sync.reviewed {
+                            ui.disable();
+                        }
+                        action(
+                            ui,
+                            Action::secondary(Glyph::Warning, "Delete listed cloud notes and sync"),
+                            "approve-removals",
+                        )
+                    })
+                    .inner;
             },
         );
         if cancel {
