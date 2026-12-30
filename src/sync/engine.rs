@@ -636,9 +636,10 @@ pub(super) fn synchronize(
         encrypted: true,
         conflicts: next.conflicts,
     })?;
-    if !history_path.try_exists()? || fs::read(&history_path)? != bytes {
-        wiz_base::save::replace(&history_path, &bytes)?;
-    }
+    // The file time marks the last successful scan for Trash evidence.
+    // Even an unchanged merge can observe a restored note. Retire the older
+    // deletion so a later disconnected folder cannot publish it again.
+    wiz_base::save::replace(&history_path, &bytes)?;
     let mut status =
         format!("Encrypted sync with {p:?} complete. {sent} sent, {received} received.");
     if !planned.copies.is_empty() {

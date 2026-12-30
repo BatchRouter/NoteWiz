@@ -381,6 +381,37 @@ fn paused(result: Result<(String, bool)>) -> Result<RemovalReview> {
 }
 
 #[test]
+fn a_successful_unchanged_sync_retires_old_trash_evidence() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let cloud = Memory::default();
+    vault::save(root, "Team/Plan", "first", None)?;
+    cloud.create(root, &generate_key())?;
+    vault::trash(root, "Team/Plan", "first")?;
+    let trashed = vault::versions(root)?
+        .into_iter()
+        .find(|v| v.trashed)
+        .unwrap();
+    vault::restore(root, &trashed, "Team/Plan")?;
+
+    // Make the first sync and Trash time distinct even on coarse filesystems.
+    let now = std::time::SystemTime::now();
+    let history = root.join(".notewiz").join(format!("{P:?}.json"));
+    std::fs::File::options()
+        .write(true)
+        .open(&history)?
+        .set_modified(now - std::time::Duration::from_secs(60))?;
+    cloud.auto(root)?;
+    assert_eq!(cloud.version.get(), 1);
+    std::fs::rename(root.join("Team"), root.join(".detached"))?;
+    let review = paused(cloud.auto(root))?;
+    assert_eq!(review.notes, ["Team/Plan"]);
+    assert_eq!(review.unexplained, 1);
+    assert_eq!(cloud.version.get(), 1);
+    Ok(())
+}
+
+#[test]
 fn partial_or_empty_scans_pause_every_entry_point_without_publishing() -> Result<()> {
     for partial in [true, false] {
         let scratch = tempfile::tempdir()?;
